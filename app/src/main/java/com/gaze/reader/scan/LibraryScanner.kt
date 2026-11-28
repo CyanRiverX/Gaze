@@ -41,8 +41,9 @@ private data class DiscoveredFile(
     val name: String,
     val size: Long,
     val modified: Long,
-    /** 所属授权根的 tree uri —— 取消授权 / 回写根目录计数都靠它。 */
-    val folderUri: String,
+    /** 所属授权根的 tree uri —— 取消授权 / 回写根目录计数都靠它。
+     *  来自外部「打开方式」的单个文件没有授权根，这里为 null。 */
+    val folderUri: String?,
     /** 相对授权根的子目录路径（`/` 分隔，根目录直属为 null）—— 只服务书架分组。 */
     val relDir: String?
 )
@@ -112,6 +113,70 @@ class LibraryScanner(
         written
     }
 
+    /**
+     * 「打开方式」递进来的单个漫画文件。
+     *
+     * 与正式扫描的区别是**没有目录授权**：系统只为这一次调用给一份临时读权限，
+     * 拿不到可持久化的授权。所以入库时把 `folderUri` 留空 —— 它在书架里归到
+     * 「未归类」，而扫描的失效标记只处理已授权根目录下的记录，碰不到它。
+     * 同一个文件再点一次会按 uri 命中已有记录并刷新，不会长出重复条目。
+     *
+     * @return 可以直接交给阅读页的 comic id；文件名不认识或读不出来时返回 null
+     */
+    suspend fun importExternal(uri: Uri): Long? = withContext(Dispatchers.IO) {
+        val meta = queryDocument(uri) ?: return@withContext null
+        val name = meta.first
+        if (!isArchiveName(name)) return@withContext null
+
+        val current = settings.current()
+        val rules = FileNameParser.Rules(
+            bySeparator = current.parseAuthorBySeparator,
+            separator = current.authorSeparator,
+            byBracket = current.parseAuthorByBracket,
+            bracket = current.authorBracket
+        )
+        val file = DiscoveredFile(
+            uri = uri,
+            name = name,
+            size = meta.second,
+            modified = meta.third,
+            folderUri = null,
+            relDir = null
+        )
+
+        val existing = comics.findByUri(uri.toString())
+        if (existing != null) {
+            refresh(existing, file, rules)
+        } else if (!insertNew(file, rules)) {
+            return@withContext null
+        }
+        comics.findByUri(uri.toString())?.id
+    }
+
+    /**
+     * 读一个 document uri 的「文件名 / 大小 / 修改时间」。
+     *
+     * 「打开方式」给的 uri 不一定带最后一段文件名（有的 provider 给的是
+     * 裸 document id），所以名字只能从 COLUMN_DISPLAY_NAME 拿。
+     */
+    private fun queryDocument(uri: Uri): Triple<String, Long, Long>? = try {
+        resolver.query(uri, PROJECTION, null, null, null)?.use { c ->
+            if (!c.moveToFirst()) return null
+            val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val modifiedIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            val name = if (nameIdx >= 0) c.getString(nameIdx) else null
+            if (name.isNullOrBlank()) null
+            else Triple(
+                name,
+                if (sizeIdx >= 0) c.getLong(sizeIdx) else 0L,
+                if (modifiedIdx >= 0) c.getLong(modifiedIdx) else 0L
+            )
+        }
+    } catch (t: Throwable) {
+        null
+    }
+
     fun scanAll(): Flow<ScanProgress> = flow {
         // 只扫真正拿到过权限的文件夹。待重新授权的那些在本机读不出任何东西，
         // 喂进来只会得到「扫到 0 本」，然后把它们名下的记录全标成失效。
@@ -147,7 +212,8 @@ class LibraryScanner(
         for ((index, file) in discovered.withIndex()) {
             currentCoroutineContext().ensureActive()
             presentUris += file.uri.toString()
-            countByFolder[file.folderUri] = (countByFolder[file.folderUri] ?: 0) + 1
+            // 没有根目录的（外部「打开方式」导入）不进这份计数
+            file.folderUri?.let { countByFolder[it] = (countByFolder[it] ?: 0) + 1 }
 
             val result = processFile(file, rules)
             when (result) {

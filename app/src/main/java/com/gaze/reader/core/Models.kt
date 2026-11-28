@@ -105,14 +105,15 @@ enum class ReaderBackground(val key: String, val label: String, val argb: Int) {
  * 书架视图。
  *
  * - [ALL] / [FAVORITE]：把漫画平铺成一面墙；
- * - [FOLDER] / [TAG]：以「手机文件夹」「标签」为单位聚合 ——
- *   同一个目录 / 同一个标签下的漫画收进一个**书架文件夹**里，点进去再看。
+ * - [FOLDER] / [TAG] / [AUTHOR]：以「手机文件夹」「标签」「作者」为单位聚合 ——
+ *   同一个目录 / 同一个标签 / 同一个作者下的漫画收进一个**书架文件夹**里，点进去再看。
  */
 enum class LibraryView(val key: String, val label: String) {
     ALL("ALL", "全部"),
     FAVORITE("FAVORITE", "收藏"),
     FOLDER("FOLDER", "文件夹"),
-    TAG("TAG", "标签");
+    TAG("TAG", "标签"),
+    AUTHOR("AUTHOR", "作者");
 
     companion object {
         fun of(key: String?): LibraryView =
@@ -140,11 +141,12 @@ enum class LibraryFilter(val key: String, val label: String) {
  * 排序方式。
  *
  * 已去掉「评分」—— 评分功能不做了，排序里留一个永远空着的选项只会让人困惑。
+ * 也已去掉「作者」—— 它搬去书架视图了（[LibraryView.AUTHOR]），
+ * 同一个作者的多本收成一个文件夹，比一串混合排序有用。
  */
 enum class SortOrder(val key: String, val label: String) {
     NAME_ASC("NAME_ASC", "名称 A-Z"),
     NAME_DESC("NAME_DESC", "名称 Z-A"),
-    AUTHOR("AUTHOR", "作者"),
     LAST_READ("LAST_READ", "最近阅读"),
     ADDED_DESC("ADDED_DESC", "最近添加"),
     MODIFIED_DESC("MODIFIED_DESC", "最近修改"),

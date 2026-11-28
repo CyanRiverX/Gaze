@@ -61,8 +61,9 @@ fun TagColorPicker(
     // 自定义色的初始色相从当前选中色推不出来（Int -> HSV 不划算），
     // 给一个中性的起点即可，用户拖一下就到位了。
     var hue by remember { mutableFloatStateOf(210f) }
+    var saturation by remember { mutableFloatStateOf(0.58f) }
     var brightness by remember { mutableFloatStateOf(0.72f) }
-    val customColor = Color.hsv(hue, 0.58f, brightness)
+    val customColor = Color.hsv(hue, saturation, brightness)
     val customArgb = customColor.toArgb()
 
     Column(modifier) {
@@ -110,7 +111,7 @@ fun TagColorPicker(
                 value = hue,
                 onValueChange = {
                     hue = it
-                    onSelect(Color.hsv(it, 0.58f, brightness).toArgb())
+                    onSelect(Color.hsv(it, saturation, brightness).toArgb())
                 },
                 valueRange = 0f..360f,
                 colors = SliderDefaults.colors(
@@ -118,6 +119,30 @@ fun TagColorPicker(
                     inactiveTrackColor = Color.Transparent,
                     thumbColor = customColor
                 )
+            )
+        }
+
+        // 浓淡能拉到 0 —— 0 饱和度 + 100% 明度就是纯白，以前这条通道是封死的
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "浓淡",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkFaint,
+                modifier = Modifier.width(34.dp)
+            )
+            Slider(
+                value = saturation,
+                onValueChange = {
+                    saturation = it
+                    onSelect(Color.hsv(hue, it, brightness).toArgb())
+                },
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(
+                    activeTrackColor = colors.inkFaint,
+                    inactiveTrackColor = colors.hairline,
+                    thumbColor = customColor
+                ),
+                modifier = Modifier.weight(1f)
             )
         }
 
@@ -132,7 +157,7 @@ fun TagColorPicker(
                 value = brightness,
                 onValueChange = {
                     brightness = it
-                    onSelect(Color.hsv(hue, 0.58f, it).toArgb())
+                    onSelect(Color.hsv(hue, saturation, it).toArgb())
                 },
                 valueRange = 0.25f..1f,
                 colors = SliderDefaults.colors(
@@ -196,8 +221,8 @@ fun ThemeColorPicker(
     val initial = rgbToHsv(Color(seed))
 
     var hue by remember { mutableFloatStateOf(initial.first) }
-    var saturation by remember { mutableFloatStateOf(initial.second.coerceIn(0.05f, 0.9f)) }
-    var lightness by remember { mutableFloatStateOf(initial.third.coerceIn(0.2f, 0.95f)) }
+    var saturation by remember { mutableFloatStateOf(initial.second.coerceIn(0f, 0.9f)) }
+    var lightness by remember { mutableFloatStateOf(initial.third.coerceIn(0.2f, 1f)) }
 
     val current = Color.hsv(hue, saturation, lightness)
     val currentArgb = current.toArgb()
@@ -220,8 +245,8 @@ fun ThemeColorPicker(
                             onSelect(candidate)
                             val c = rgbToHsv(Color(candidate))
                             hue = c.first
-                            saturation = c.second.coerceIn(0.05f, 0.9f)
-                            lightness = c.third.coerceIn(0.2f, 0.95f)
+                            saturation = c.second.coerceIn(0f, 0.9f)
+                            lightness = c.third.coerceIn(0.2f, 1f)
                         }
                     )
                 }
@@ -269,7 +294,7 @@ fun ThemeColorPicker(
         LabeledSlider(
             label = "浓淡",
             value = saturation,
-            range = 0.05f..0.9f,
+            range = 0f..0.9f,
             thumb = current,
             onValueChange = {
                 saturation = it
@@ -279,7 +304,7 @@ fun ThemeColorPicker(
         LabeledSlider(
             label = "明暗",
             value = lightness,
-            range = 0.2f..0.95f,
+            range = 0.2f..1f,
             thumb = current,
             onValueChange = {
                 lightness = it
@@ -404,5 +429,14 @@ private val THEME_SEEDS: List<Int> = listOf(
     0xFF5A6472.toInt(), // 灰蓝
     0xFF8C7A3F.toInt(), // 沙金
     0xFF3F5A7A.toInt(), // 深靛
-    0xFF6B5A4A.toInt()  // 褐
+    0xFF6B5A4A.toInt(), // 褐
+    // 中性色阶：一直到底都调不出「白纸黑字」，只能靠不饱和的灰凑 —— 索性直接给一排
+    0xFFFFFFFF.toInt(), // 白
+    0xFFF7F4EE.toInt(), // 米白
+    0xFFEFECE6.toInt(), // 象牙
+    0xFFE4E4E4.toInt(), // 浅灰
+    0xFFD3D6DA.toInt(), // 银灰
+    0xFFB9BEC4.toInt(), // 冷灰
+    0xFF8E949A.toInt(), // 中灰
+    0xFF6E7377.toInt()  // 深灰
 )

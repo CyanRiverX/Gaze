@@ -117,6 +117,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -265,6 +267,16 @@ fun ReaderScreen(
     val colors = readerColorsFor(state.background.argb)
     val focusRequester = remember { FocusRequester() }
 
+    // 音量键翻页走**事件**而不是直接改 state。
+    //
+    // 只改 state 的话，各 pager 只能靠 LaunchedEffect 做「瞬移同步」
+    // （scrollToItem / scrollToPage）—— 纵向连续模式里整项被换掉、重新组合，
+    // 屏幕上就是一闪。点击翻页走的是 animate* 所以不闪。这里把「翻到第 N 页」
+    // 当成一次请求发出去，由各 pager 自己用与点击翻页同一条动画路径执行，
+    // 「单一数据源仍是 pager」这条也不变：动画过程中 pager 自己回写 currentPage。
+    val pageJump = remember { MutableSharedFlow<Int>(extraBufferCapacity = 1) }
+    val jumpScope = rememberCoroutineScope()
+
     // 进入阅读页之前系统栏图标的明暗。阅读页会把它改成「跟阅读器背景走」，
     // 退出时必须原样还回去 —— MainActivity 那个 LaunchedEffect 只在
     // 应用主题变化时才重跑，不管导航，不主动还原就会把设置页的状态带坏。
@@ -389,12 +401,14 @@ fun ReaderScreen(
                     when (event.key) {
                         Key.VolumeDown -> {
                             if (state.currentPage < state.pageCount - 1) {
-                                onPageChanged(state.currentPage + 1)
+                                jumpScope.launch { pageJump.emit(state.currentPage + 1) }
                             }
                             true
                         }
                         Key.VolumeUp -> {
-                            if (state.currentPage > 0) onPageChanged(state.currentPage - 1)
+                            if (state.currentPage > 0) {
+                                jumpScope.launch { pageJump.emit(state.currentPage - 1) }
+                            }
                             true
                         }
                         else -> false
@@ -413,7 +427,8 @@ fun ReaderScreen(
                     state = state,
                     loader = loader,
                     onPageChanged = onPageChanged,
-                    onToggleControls = onToggleControls
+                    onToggleControls = onToggleControls,
+                    pageJump = pageJump
                 )
             }
 
@@ -451,28 +466,32 @@ private fun ReaderContent(
     state: ReaderUiState,
     loader: PageLoader,
     onPageChanged: (Int) -> Unit,
-    onToggleControls: () -> Unit
+    onToggleControls: () -> Unit,
+    pageJump: SharedFlow<Int>
 ) {
     when (state.mode) {
         ReadMode.SINGLE -> SinglePagePager(
             state = state,
             loader = loader,
             onPageChanged = onPageChanged,
-            onToggleControls = onToggleControls
+            onToggleControls = onToggleControls,
+            pageJump = pageJump
         )
 
         ReadMode.DUAL -> DualPagePager(
             state = state,
             loader = loader,
             onPageChanged = onPageChanged,
-            onToggleControls = onToggleControls
+            onToggleControls = onToggleControls,
+            pageJump = pageJump
         )
 
         ReadMode.CONTINUOUS_V -> VerticalContinuous(
             state = state,
             loader = loader,
             onPageChanged = onPageChanged,
-            onToggleControls = onToggleControls
+            onToggleControls = onToggleControls,
+            pageJump = pageJump
         )
     }
 }
@@ -482,7 +501,8 @@ private fun SinglePagePager(
     state: ReaderUiState,
     loader: PageLoader,
     onPageChanged: (Int) -> Unit,
-    onToggleControls: () -> Unit
+    onToggleControls: () -> Unit,
+    pageJump: SharedFlow<Int>
 ) {
     val liveCount by rememberUpdatedState(state.pageCount)
     val pagerState = rememberPagerState(initialPage = state.pagerIndex.coerceAtLeast(0)) { liveCount }
@@ -492,6 +512,15 @@ private fun SinglePagePager(
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.currentPage }.collect { page ->
             onPageChanged(page)
+        }
+    }
+    // 音量键（翻一页）：走动画，与点击翻页同一条路径
+    LaunchedEffect(pagerState, state.pageCount) {
+        pageJump.collect { target ->
+            val index = target.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
+            if (pagerState.currentPage != index) {
+                pagerState.animateScrollToPage(index, animationSpec = TapPageAnimation)
+            }
         }
     }
     // 状态 -> pager（进度条跳转、恢复进度）
@@ -560,7 +589,8 @@ private fun DualPagePager(
     state: ReaderUiState,
     loader: PageLoader,
     onPageChanged: (Int) -> Unit,
-    onToggleControls: () -> Unit
+    onToggleControls: () -> Unit,
+    pageJump: SharedFlow<Int>
 ) {
     val liveCount by rememberUpdatedState(state.pageCount)
     val pagerState = rememberPagerState(initialPage = state.pagerIndex.coerceAtLeast(0)) { liveCount }
@@ -570,6 +600,18 @@ private fun DualPagePager(
         snapshotFlow { pagerState.currentPage }.collect { index ->
             val range = dualPageRange(index, state.pageCount)
             if (!range.isEmpty()) onPageChanged(range.first)
+        }
+    }
+    // 音量键（翻一页）：先换算成「一组」，再走与点击翻页相同的动画
+    LaunchedEffect(pagerState, state.pageCount) {
+        pageJump.collect { target ->
+            val page = target.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
+            val index = (0 until state.pagerCount).firstOrNull { index ->
+                dualPageRange(index, state.pageCount).contains(page)
+            } ?: return@collect
+            if (pagerState.currentPage != index) {
+                pagerState.animateScrollToPage(index, animationSpec = TapPageAnimation)
+            }
         }
     }
     LaunchedEffect(state.pagerIndex, state.pageCount) {
@@ -587,13 +629,18 @@ private fun DualPagePager(
         val range = dualPageRange(index, state.pageCount)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val slotWidth = maxWidth / 2
+            // 点击分区的参照系是**整屏**，不是各自半屏：把「这一格在整屏里的
+            // 偏移」以及整屏宽一起传下去，左右两页才共享同一套三分区。
+            val density = LocalDensity.current
+            val slotWidthPx = with(density) { slotWidth.roundToPx() }
+            val screenWidthPx = constraints.maxWidth
             Row(
                 Modifier.fillMaxSize(),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // 双页一律从左向右：前页在左，后页在右
-                range.toList().forEach { pageIndex ->
+                range.toList().forEachIndexed { slot, pageIndex ->
                     ZoomablePage(
                         page = pageIndex,
                         loader = loader,
@@ -632,6 +679,8 @@ private fun DualPagePager(
                             }
                         },
                         modifier = Modifier.width(slotWidth),
+                        zoneOffsetPx = if (slot == 0) 0 else slotWidthPx,
+                        zoneWidthPx = screenWidthPx,
                         onSkip = {
                             if (index < state.pagerCount - 1) {
                                 scope.launch { pagerState.animateScrollToPage(index + 1) }
@@ -652,7 +701,8 @@ private fun VerticalContinuous(
     state: ReaderUiState,
     loader: PageLoader,
     onPageChanged: (Int) -> Unit,
-    onToggleControls: () -> Unit
+    onToggleControls: () -> Unit,
+    pageJump: SharedFlow<Int>
 ) {
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = state.currentPage.coerceAtLeast(0)
@@ -662,6 +712,19 @@ private fun VerticalContinuous(
     LaunchedEffect(listState) {
         snapshotFlow { listState.firstVisibleItemIndex }.collect { index ->
             onPageChanged(index)
+        }
+    }
+    // 音量键（翻一张）：走 animateScrollToItem，与点击翻页同一条路径。
+    // 原来这里只靠下面的 scrollToItem 瞬移同步 —— 长图整项被换掉、重新组合，
+    // 屏幕上就是一闪。瞬移留给进度条跳转与恢复进度那些「本来就不该有过渡」的场景。
+    LaunchedEffect(listState, state.pageCount) {
+        pageJump.collect { target ->
+            val index = target.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
+            if (listState.firstVisibleItemIndex != index ||
+                listState.firstVisibleItemScrollOffset != 0
+            ) {
+                listState.animateScrollToItem(index)
+            }
         }
     }
     LaunchedEffect(state.currentPage) {
@@ -1000,7 +1063,16 @@ private fun ZoomablePage(
     tapPaging: Boolean,
     onTap: (TapZone) -> Unit,
     modifier: Modifier = Modifier,
-    onSkip: (() -> Unit)? = null
+    onSkip: (() -> Unit)? = null,
+    /**
+     * 点击分区所用的参照系：默认是本组件自己的宽度。
+     *
+     * 双页模式必须由父层改成「整屏」——每页只占半屏，各自按自己的宽度三等分时，
+     * 左页的右三分之一会算成「下一页」、右页的左三分之一会算成「上一页」，
+     * 屏幕中间那条分界线两侧的点击意图互相打架，等于两套并存的单页逻辑。
+     */
+    zoneOffsetPx: Int = 0,
+    zoneWidthPx: Int = -1
 ) {
     val density = LocalDensity.current
     var scale by remember(page) { mutableFloatStateOf(1f) }
@@ -1067,7 +1139,7 @@ private fun ZoomablePage(
         Box(
             Modifier
                 .fillMaxSize()
-                .pointerInput(page, viewW) {
+                .pointerInput(page, viewW, zoneOffsetPx, zoneWidthPx) {
                     // 这里**刻意不用 detectTapGestures**：只要注册了 onDoubleTap，
                     // onTap 就必须等双击超时（约 300ms）才回调 —— 左右翻页区因此
                     // 永远「顿一下」。翻页区根本不需要双击，让它白等这一下纯属冤枉。
@@ -1100,9 +1172,14 @@ private fun ZoomablePage(
                         // 捏合、横滑翻页、画面被拖动了 —— 都不算点击
                         if (multi || moved || consumed) return@awaitEachGesture
 
+                        // 分区按父层给的参照系算：单页就是自己这一格（zoneWidthPx < 0），
+                        // 双页是整屏（偏移 + 整屏宽），这样左右两页共享同一套三分区，
+                        // 中间那道分界线两侧不会各算各的。
+                        val zoneSpan = if (zoneWidthPx > 0) zoneWidthPx.toFloat() else viewW.toFloat()
+                        val zoneX = zoneOffsetPx + upPos.x
                         val zone = when {
-                            upPos.x < viewW / 3f -> TapZone.PREV
-                            upPos.x > viewW * 2f / 3f -> TapZone.NEXT
+                            zoneX < zoneSpan / 3f -> TapZone.PREV
+                            zoneX > zoneSpan * 2f / 3f -> TapZone.NEXT
                             else -> TapZone.CENTER
                         }
 

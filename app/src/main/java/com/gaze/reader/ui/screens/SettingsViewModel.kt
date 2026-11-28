@@ -291,6 +291,15 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         return reason
     }
 
+    /**
+     * 把「打开方式」递进来的文件当漫画入库并返回它的 id。
+     *
+     * 不是漫画（比如备份包、照片）或者归档打不开时都返回 null，
+     * 调用方再往后走备份判定 —— 两条判定串联起来，任何文件都能落到一个明确结果。
+     */
+    suspend fun openIncomingComic(uri: Uri): Long? =
+        runCatching { container.scanner.importExternal(uri) }.getOrNull()
+
     fun cancelPendingRestore() {
         _pendingRestore.value = null
     }

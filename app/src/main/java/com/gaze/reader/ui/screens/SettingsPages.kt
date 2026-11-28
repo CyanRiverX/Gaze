@@ -140,7 +140,11 @@ fun AppearanceSettingsScreen(
                 ThemeColorPicker(
                     seed = settings.themeSeed,
                     onSelect = onSetThemeSeed,
-                    modifier = Modifier.padding(horizontal = SettingsRowInset)
+                    // 上下也得留白：青色标题与末尾那句说明原本紧贴卡片边框
+                    modifier = Modifier.padding(
+                        horizontal = SettingsRowInset,
+                        vertical = 14.dp
+                    )
                 )
             }
         }
@@ -1471,6 +1475,19 @@ private data class ReleaseNote(val version: String, val items: List<String>)
  * 「采样率不低于显示尺寸」）对用户没有意义，完整说明留在 GitHub Release 正文。
  */
 private val CHANGELOG = listOf(
+    ReleaseNote(
+        version = "1.7.5",
+        items = listOf(
+            "新增「作者」书架视图，同一个作者收成一个文件夹",
+            "排序方式里去掉「作者」",
+            "双页模式下左右两页的点击分区按整屏算，不再各管各的一半",
+            "音量键翻页与点击翻页用同一条动画",
+            "从文件管理器的「打开方式」选 Gaze 能直接看漫画了",
+            "颜色选择器能调出白色与浅灰",
+            "「返回顶部」改为向上滑才出现",
+            "修复自定义主色的说明文字贴边"
+        )
+    ),
     ReleaseNote(
         version = "1.7.4",
         items = listOf(

@@ -155,8 +155,8 @@ private fun ScreenInsets(content: @Composable () -> Unit) {
 fun GazeRoot(
     container: AppContainer,
     settings: GazeSettings,
-    incomingBackup: Uri? = null,
-    onIncomingBackupConsumed: () -> Unit = {}
+    incomingFile: Uri? = null,
+    onIncomingFileConsumed: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -167,16 +167,27 @@ fun GazeRoot(
     // 每页各建一个实例会让「在媒体库页启动扫描、返回主页面时进度条消失」。
     val settingsViewModel: SettingsViewModel = viewModel(factory = AppViewModelProvider.Factory)
 
-    // 外部「打开方式」带进来的备份：**先按内容校验，是备份才跳转**。
+    // 外部「打开方式」递进来的文件：**先按漫画处理，再按备份处理**。
     //
     // 「打开方式」是通配注册的（见 AndroidManifest 的说明），任何本地文件都能
-    // 把 Gaze 唤起来。不加校验的话，点开一张照片也会被拽进备份页 ——
-    // 那比找不到入口更让人困惑。不是备份就用一句 toast 说清楚，页面不动。
+    // 把 Gaze 唤起来。以前这里只认备份，于是从文件管理器点开一个 .cbz
+    // 会得到「这不是备份文件」然后停在书架 —— 比找不到入口更让人困惑。
+    // 现在先让扫描器试着把它当漫画入库，成功就直接进阅读页；
+    // 不是漫画再走原来的备份校验，备份包里也没有 manifest 就用一句话说清楚。
     val context = LocalContext.current
-    LaunchedEffect(incomingBackup) {
-        val uri = incomingBackup ?: return@LaunchedEffect
-        onIncomingBackupConsumed()
+    LaunchedEffect(incomingFile) {
+        val uri = incomingFile ?: return@LaunchedEffect
+        // 先把活干完再「消费」这个 uri：一进来就把 incomingFile 清成 null，
+        // 会让本 LaunchedEffect 的 key 变化 → 整个协程被取消 →
+        // 导入漫画的挂起调用被打断（CancellationException），文件等于没进库。
+        val comicId = settingsViewModel.openIncomingComic(uri)
+        if (comicId != null) {
+            onIncomingFileConsumed()
+            navController.navigate(Routes.reader(comicId)) { launchSingleTop = true }
+            return@LaunchedEffect
+        }
         val reason = settingsViewModel.peekIncomingBackup(uri)
+        onIncomingFileConsumed()
         if (reason == null) {
             navController.navigate(Routes.SETTINGS_BACKUP) { launchSingleTop = true }
         } else {

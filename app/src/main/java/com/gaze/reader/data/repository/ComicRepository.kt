@@ -141,6 +141,15 @@ class ComicRepository(
                 }
             }
 
+            // 作者：一个作者一个书架文件夹。作者为空（没解析出来）的归到「未知作者」，
+            // 不然它们会散落成一个个无主的小格子，反而更难找。
+            LibraryView.AUTHOR -> visible.forEach { comic ->
+                val author = comic.author?.trim()?.takeIf { it.isNotEmpty() }
+                val key = if (author == null) AUTHOR_UNKNOWN_KEY else AUTHOR_PREFIX + author
+                val title = author ?: "未知作者"
+                buckets.getOrPut(key) { title to mutableListOf() }.second.add(comic)
+            }
+
             else -> return@combine emptyList()
         }
 
@@ -407,10 +416,6 @@ class ComicRepository(
     private fun comparatorFor(sort: SortOrder): Comparator<ComicEntity> = when (sort) {
         SortOrder.NAME_ASC -> Comparator { a, b -> NaturalOrder.compare(a.title, b.title) }
         SortOrder.NAME_DESC -> Comparator { a, b -> NaturalOrder.compare(b.title, a.title) }
-        SortOrder.AUTHOR -> Comparator { a, b ->
-            val c = NaturalOrder.compare(a.author.orEmpty(), b.author.orEmpty())
-            if (c != 0) c else NaturalOrder.compare(a.title, b.title)
-        }
         SortOrder.LAST_READ -> Comparator { a, b -> b.lastReadTime.compareTo(a.lastReadTime) }
         SortOrder.ADDED_DESC -> Comparator { a, b -> b.addedTime.compareTo(a.addedTime) }
         SortOrder.MODIFIED_DESC -> Comparator { a, b -> b.modifiedTime.compareTo(a.modifiedTime) }
@@ -422,7 +427,16 @@ class ComicRepository(
     companion object {
         const val FOLDER_PREFIX = "FOLDER:"
         const val TAG_PREFIX = "TAG:"
+        const val AUTHOR_PREFIX = "AUTHOR:"
         const val UNCLASSIFIED_KEY = "FOLDER:__unclassified__"
+
+        /**
+         * 没有作者的那些漫画。
+         *
+         * 单独立一个键而不是按作者名分格：文件名解析经常读不出作者，
+         * 不拦一下的话「作者」视图里会冒出几十个一模一样的小格子。
+         */
+        const val AUTHOR_UNKNOWN_KEY = "AUTHOR:__unknown__"
 
         /**
          * 分组键里「根 uri」与「相对子目录」的分隔符。

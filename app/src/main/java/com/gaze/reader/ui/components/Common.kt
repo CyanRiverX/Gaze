@@ -38,13 +38,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -558,6 +559,47 @@ fun ScrollState.scrolledBeyond(thresholdPx: Int = BACK_TO_TOP_THRESHOLD_PX): Boo
     isLongScroll && value > thresholdPx
 
 /**
+ * 「向上滑才浮现」的可见性。
+ *
+ * 只判「滚过阈值」会让按钮一路挂着 —— 往下读的时候它正好压在右下角，
+ * 而那才是最不需要它的时候。这里再加一条方向判据：
+ * 向上滑才浮出来、继续向下滑立刻隐去。
+ *
+ * 刻意**不加**停手自动隐去的计时器：那会在手指正伸过去的时候把按钮拿走，
+ * 比常驻更烦人。方向本身已经足够表达「现在想往回走」这件事。
+ *
+ * 三个可滚动状态各喂一个位置采样器进来，方向逻辑只写一遍。
+ * 位置采样要走 `snapshotFlow`：它只在位置真的变化时发一次，
+ * 不会把「页面重组」当成「用户滚动」。
+ */
+@Composable
+private fun rememberBackToTopVisible(
+    index: () -> Int,
+    offset: () -> Int,
+    beyond: () -> Boolean
+): State<Boolean> {
+    val visible = remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        var lastIndex = index()
+        var lastOffset = offset()
+        snapshotFlow { index() to offset() }.collect { (nowIndex, nowOffset) ->
+            val moved = nowIndex != lastIndex || nowOffset != lastOffset
+            val goingUp = nowIndex < lastIndex ||
+                (nowIndex == lastIndex && nowOffset < lastOffset)
+            lastIndex = nowIndex
+            lastOffset = nowOffset
+            if (!beyond()) {
+                visible.value = false
+                return@collect
+            }
+            if (!moved) return@collect
+            visible.value = goingUp
+        }
+    }
+    return visible
+}
+
+/**
  * 返回顶部。
  *
  * 与滚动条是一对：滚动条解决「跳到哪儿」，它解决「一步回去」。
@@ -573,7 +615,11 @@ fun BackToTopButton(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val visible by remember(state) { derivedStateOf { state.scrolledBeyond() } }
+    val visible by rememberBackToTopVisible(
+        index = { state.firstVisibleItemIndex },
+        offset = { state.firstVisibleItemScrollOffset },
+        beyond = { state.scrolledBeyond() }
+    )
     BackToTopButton(
         visible = visible,
         onClick = { scope.launch { state.scrollToItem(0) } },
@@ -588,7 +634,11 @@ fun BackToTopButton(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val visible by remember(state) { derivedStateOf { state.scrolledBeyond() } }
+    val visible by rememberBackToTopVisible(
+        index = { state.firstVisibleItemIndex },
+        offset = { state.firstVisibleItemScrollOffset },
+        beyond = { state.scrolledBeyond() }
+    )
     BackToTopButton(
         visible = visible,
         onClick = { scope.launch { state.scrollToItem(0) } },
@@ -603,7 +653,11 @@ fun BackToTopButton(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val visible by remember(state) { derivedStateOf { state.scrolledBeyond() } }
+    val visible by rememberBackToTopVisible(
+        index = { state.value },
+        offset = { 0 },
+        beyond = { state.scrolledBeyond() }
+    )
     BackToTopButton(
         visible = visible,
         onClick = { scope.launch { state.scrollTo(0) } },

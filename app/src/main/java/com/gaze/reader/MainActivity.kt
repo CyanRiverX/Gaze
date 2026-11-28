@@ -24,13 +24,17 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     /**
-     * 从外部带进来的备份文件（文件管理器的「打开方式」或分享）。
+     * 从外部带进来的文件（文件管理器的「打开方式」或分享）。
+     *
+     * 里面可能是备份包，也可能是漫画 —— 具体是哪一种由 [GazeRoot] 判定：
+     * 备份先按内容校验，漫画直接入库并打开。这里不做分流，只负责把
+     * 每一次「新进来的 uri」可靠地传到界面层。
      *
      * 用 Compose 的 State 而不是直接读 `intent`：`launchMode="singleTask"` 下
      * 应用已经在后台时再次打开走的是 [onNewIntent]，只在 onCreate 里读一次
      * 会漏掉后面每一次。
      */
-    private val incomingBackup = mutableStateOf<Uri?>(null)
+    private val incomingFile = mutableStateOf<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,7 +51,7 @@ class MainActivity : ComponentActivity() {
             runCatching { container.backupRepository.runAutoBackupIfDue() }
         }
 
-        incomingBackup.value = backupUriFrom(intent)
+        incomingFile.value = incomingUriFrom(intent)
 
         setContent {
             val settings by container.settingsRepository.settings
@@ -76,8 +80,8 @@ class MainActivity : ComponentActivity() {
                 GazeRoot(
                     container = container,
                     settings = settings,
-                    incomingBackup = incomingBackup.value,
-                    onIncomingBackupConsumed = { incomingBackup.value = null }
+                    incomingFile = incomingFile.value,
+                    onIncomingFileConsumed = { incomingFile.value = null }
                 )
             }
         }
@@ -86,16 +90,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        backupUriFrom(intent)?.let { incomingBackup.value = it }
+        incomingUriFrom(intent)?.let { incomingFile.value = it }
     }
 
     /**
-     * 取 intent 里指向备份文件的 uri。
+     * 取 intent 里指向文件的那个 uri。
      *
-     * 不做额外的格式校验 —— 能走到这里说明命中的是 manifest 里声明的
-     * mime / 扩展名过滤器；真选错了文件，读取时会给出「这不是 Gaze 备份文件」。
+     * 不做格式校验 —— 能走到这里说明命中的是 manifest 里声明的
+     * mime / 扩展名过滤器；具体是备份还是漫画，交给界面层按内容与扩展名分流。
      */
-    private fun backupUriFrom(intent: Intent?): Uri? = when (intent?.action) {
+    private fun incomingUriFrom(intent: Intent?): Uri? = when (intent?.action) {
         Intent.ACTION_VIEW -> intent.data
         Intent.ACTION_SEND ->
             IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)

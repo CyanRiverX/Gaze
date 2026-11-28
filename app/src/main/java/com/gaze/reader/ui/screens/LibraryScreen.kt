@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -166,7 +167,8 @@ fun LibraryScreen(
      * 滚动位置 —— 「返回顶部」必须作用在**当前这一个**上，不能三个一起推。
      */
     val folderLike = openedGroup != null ||
-        state.view == LibraryView.FOLDER || state.view == LibraryView.TAG
+        state.view == LibraryView.FOLDER || state.view == LibraryView.TAG ||
+        state.view == LibraryView.AUTHOR
     val activeGrid = if (folderLike) groupState else gridState
     val useGrid = folderLike || state.layout.isGrid
 
@@ -258,15 +260,23 @@ fun LibraryScreen(
                         onPrimary = onAddFolder
                     )
 
-                state.view == LibraryView.FOLDER || state.view == LibraryView.TAG ->
+                state.view == LibraryView.FOLDER || state.view == LibraryView.TAG ||
+                    state.view == LibraryView.AUTHOR ->
                     if (state.groups.isEmpty()) {
-                        EmptyState(
-                            title = if (state.view == LibraryView.FOLDER) "还没有文件夹" else "还没有标签",
-                            message = if (state.view == LibraryView.FOLDER)
+                        val title = when (state.view) {
+                            LibraryView.FOLDER -> "还没有文件夹"
+                            LibraryView.TAG -> "还没有标签"
+                            else -> "还没有作者"
+                        }
+                        val message = when (state.view) {
+                            LibraryView.FOLDER ->
                                 "授权文件夹并扫描之后，同一个目录下的漫画会收进一个书架文件夹"
-                            else
+                            LibraryView.TAG ->
                                 "给漫画加上标签之后，同一个标签下的漫画会收进一个书架文件夹"
-                        )
+                            else ->
+                                "书名或文件名的作者信息解析出来之后，同一个作者的漫画会收进一个书架文件夹"
+                        }
+                        EmptyState(title = title, message = message)
                     } else {
                         GroupGrid(
                             groups = state.groups,
@@ -540,6 +550,7 @@ private fun ToolbarRow(
                         LibraryView.FAVORITE -> GazeIcons.StarOutline
                         LibraryView.FOLDER -> GazeIcons.Folder
                         LibraryView.TAG -> GazeIcons.Tag
+                        LibraryView.AUTHOR -> Icons.Filled.Person
                     },
                     contentDescription = "书架视图",
                     tint = colors.inkFaint
