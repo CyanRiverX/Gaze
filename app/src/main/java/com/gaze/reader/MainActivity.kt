@@ -51,7 +51,10 @@ class MainActivity : ComponentActivity() {
             runCatching { container.backupRepository.runAutoBackupIfDue() }
         }
 
-        incomingFile.value = incomingUriFrom(intent)
+        incomingUriFrom(intent)?.let { uri ->
+            takeReadPermission(intent, uri)
+            incomingFile.value = uri
+        }
 
         setContent {
             val settings by container.settingsRepository.settings
@@ -90,7 +93,27 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        incomingUriFrom(intent)?.let { incomingFile.value = it }
+        incomingUriFrom(intent)?.let { uri ->
+            takeReadPermission(intent, uri)
+            incomingFile.value = uri
+        }
+    }
+
+    /**
+     * 尽量把这份读权限长期留住。
+     *
+     * 「打开方式」递进来的是一次性授权：进程重启后同一份授权就没了，
+     * 书架里那条记录会变成「文件读不出来」。文件管理器如果给了可持久化的
+     * 旗标，这里把它钉住；没给（多数情况如此）就安静跳过 —— 此时那条漫画
+     * 仍可当场阅读，只是以后可能需要从文件管理器再点一次，或改走「授权文件夹」。
+     */
+    private fun takeReadPermission(intent: Intent, uri: Uri) {
+        val flags = intent.flags
+        if (flags and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0) return
+        if (flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION == 0) return
+        runCatching {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
     }
 
     /**
