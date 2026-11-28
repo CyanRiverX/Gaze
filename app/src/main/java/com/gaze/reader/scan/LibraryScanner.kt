@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import com.gaze.reader.archive.PageProviderFactory
 import com.gaze.reader.core.ArchiveFormat
 import com.gaze.reader.core.FileNameParser
@@ -13,6 +14,7 @@ import com.gaze.reader.data.repository.ComicRepository
 import com.gaze.reader.data.repository.FolderRepository
 import com.gaze.reader.data.prefs.SettingsRepository
 import com.gaze.reader.domain.MediaFingerprint
+import com.gaze.reader.domain.UriDisplay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -114,19 +116,29 @@ class LibraryScanner(
     }
 
     /**
-     * 「打开方式」递进来的单个漫画文件。
+     * 「打开方式」递进来的单个文件：能当漫画读就入库并返回 id，否则返回 null。
      *
      * 与正式扫描的区别是**没有目录授权**：系统只为这一次调用给一份临时读权限，
      * 拿不到可持久化的授权。所以入库时把 `folderUri` 留空 —— 它在书架里归到
      * 「未归类」，而扫描的失效标记只处理已授权根目录下的记录，碰不到它。
      * 同一个文件再点一次会按 uri 命中已有记录并刷新，不会长出重复条目。
      *
-     * @return 可以直接交给阅读页的 comic id；文件名不认识或读不出来时返回 null
+     * **判据只有一条：能不能读出页数**。不看扩展名，也不要求先查到文件名 ——
+     * `PageProviderFactory` 在扩展名认不出时会按魔数探测，所以 `.cbz`、`.zip`、
+     * 改了名的、甚至没有扩展名的包都能进。这样一来「不是漫画」就只剩一个原因
+     * （内容真的不是可读归档），不会再因为查不到文件名就误判。
+     *
+     * @return 可以直接交给阅读页的 comic id；读不出来时返回 null
      */
     suspend fun importExternal(uri: Uri): Long? = withContext(Dispatchers.IO) {
-        val meta = queryDocument(uri) ?: return@withContext null
-        val name = meta.first
-        if (!isArchiveName(name)) return@withContext null
+        // 名字优先用 provider 给的；它给 NULL 时退回 uri 末段
+        // （实测 ExternalStorageProvider 对单个 document uri 就是返回 NULL）。
+        val meta = queryDocument(uri)
+        val name = meta?.first?.takeIf { it.isNotBlank() } ?: queryName(uri)
+
+        // 判据只有一条：能不能读出页数。这一步同时验证了「有读权限 + 内容是可读归档」，
+        // 名字不可信也没关系 —— ArchiveFormat.of 认不出时会退到魔数探测。
+        if (readPageCount(uri, name) < 0) return@withContext null
 
         val current = settings.current()
         val rules = FileNameParser.Rules(
@@ -138,8 +150,8 @@ class LibraryScanner(
         val file = DiscoveredFile(
             uri = uri,
             name = name,
-            size = meta.second,
-            modified = meta.third,
+            size = meta?.second ?: 0L,
+            modified = meta?.third ?: 0L,
             folderUri = null,
             relDir = null
         )
@@ -154,28 +166,55 @@ class LibraryScanner(
     }
 
     /**
-     * 读一个 document uri 的「文件名 / 大小 / 修改时间」。
+     * 取文件名，尽量拿到真的，拿不到再用 uri 末段解出来的名字。
      *
-     * 「打开方式」给的 uri 不一定带最后一段文件名（有的 provider 给的是
-     * 裸 document id），所以名字只能从 COLUMN_DISPLAY_NAME 拿。
+     * 「打开方式」递进来的是**任意 provider** 的 uri，不是我们自己扫过的目录树。
+     * 实测 `ExternalStorageProvider` 对单个 document uri 查 `display_name`
+     * **返回 NULL**（不是空串、也不抛异常），所以不能把「名字为空」当成失败 ——
+     * 拿 uri 末段 `primary:Documents/xxx.pdf` 解出来的名字一样能用。
      */
-    private fun queryDocument(uri: Uri): Triple<String, Long, Long>? = try {
-        resolver.query(uri, PROJECTION, null, null, null)?.use { c ->
-            if (!c.moveToFirst()) return null
-            val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-            val modifiedIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-            val name = if (nameIdx >= 0) c.getString(nameIdx) else null
-            if (name.isNullOrBlank()) null
-            else Triple(
-                name,
-                if (sizeIdx >= 0) c.getLong(sizeIdx) else 0L,
-                if (modifiedIdx >= 0) c.getLong(modifiedIdx) else 0L
-            )
-        }
-    } catch (t: Throwable) {
-        null
+    private fun queryName(uri: Uri): String {
+        val fromProvider = queryDocumentColumns(uri, arrayOf(OpenableColumns.DISPLAY_NAME))
+            ?.first
+            ?.takeIf { it.isNotBlank() }
+        val name = fromProvider ?: UriDisplay.displayName(uri.toString())
+        return name.ifBlank { "未命名" }
     }
+
+    /**
+     * 读「大小 / 修改时间」。
+     *
+     * 名字单独走 [queryName]（它有自己的兜底），这里只补元数据；
+     * 查不到就返回 null，由调用方按 0 处理 —— **不能因为元数据缺失就否决整个导入**。
+     */
+    private fun queryDocument(uri: Uri): Triple<String, Long, Long>? {
+        val rows = arrayOf(
+            OpenableColumns.DISPLAY_NAME,
+            OpenableColumns.SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        )
+        queryDocumentColumns(uri, rows)?.let { return it }
+        return queryDocumentColumns(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE))
+    }
+
+    /**
+     * 按给定列查一行。
+     *
+     * **名字为空不算失败**：有的 provider 就是不给 `display_name`（实测见 [queryName]），
+     * 在这里把空名字判成 null，会让整条导入链路误判成「这不是漫画」。
+     */
+    private fun queryDocumentColumns(uri: Uri, columns: Array<String>): Triple<String, Long, Long>? =
+        try {
+            resolver.query(uri, columns, null, null, null)?.use { c ->
+                if (!c.moveToFirst()) return@use null
+                val name = c.getString(0).orEmpty()
+                val size = if (c.columnCount > 1 && !c.isNull(1)) c.getLong(1) else 0L
+                val modified = if (c.columnCount > 2 && !c.isNull(2)) c.getLong(2) else 0L
+                Triple(name, size, modified)
+            }
+        } catch (t: Throwable) {
+            null
+        }
 
     fun scanAll(): Flow<ScanProgress> = flow {
         // 只扫真正拿到过权限的文件夹。待重新授权的那些在本机读不出任何东西，
@@ -521,6 +560,10 @@ class LibraryScanner(
      *
      * 走 [PageProviderFactory] 而不是 `ArchiveFactory`：PDF 的页数来自
      * `PdfRenderer.pageCount`、EPUB 的要按 spine 数一遍，都不是「读中央目录」。
+     *
+     * 扩展名认不出时 [ArchiveFormat.of] 返回 `UNKNOWN`，而工厂对 `UNKNOWN`
+     * 本来就会按文件头魔数探测 —— 所以外部「打开方式」递进来的、名字不可信的
+     * 文件也能被认出来，不必在这里做特殊处理。
      */
     private fun readPageCount(uri: Uri, name: String): Int = try {
         PageProviderFactory.open(context, uri, ArchiveFormat.of(name)).use { it.pageCount }

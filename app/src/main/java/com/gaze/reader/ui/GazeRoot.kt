@@ -55,6 +55,7 @@ import com.gaze.reader.core.SortOrder
 import com.gaze.reader.data.AppContainer
 import com.gaze.reader.data.db.ShelfGroup
 import com.gaze.reader.data.prefs.GazeSettings
+import com.gaze.reader.domain.UriDisplay
 import com.gaze.reader.scan.persistUriPermission
 import com.gaze.reader.ui.components.GazeIcons
 import com.gaze.reader.ui.components.GazeTagPicker
@@ -172,8 +173,10 @@ fun GazeRoot(
     // 「打开方式」是通配注册的（见 AndroidManifest 的说明），任何本地文件都能
     // 把 Gaze 唤起来。以前这里只认备份，于是从文件管理器点开一个 .cbz
     // 会得到「这不是备份文件」然后停在书架 —— 比找不到入口更让人困惑。
-    // 现在先让扫描器试着把它当漫画入库，成功就直接进阅读页；
-    // 不是漫画再走原来的备份校验，备份包里也没有 manifest 就用一句话说清楚。
+    //
+    // 分流顺序：能当漫画读出页数 → 直接进阅读页；否则看它是不是备份包；
+    // 两样都不是就老实说「打不开这个文件」，**不能拿备份的结论去解释漫画**
+    // （「备份包里缺少 manifest.json」对一个 .cbz 来说是纯误导）。
     val context = LocalContext.current
     LaunchedEffect(incomingFile) {
         val uri = incomingFile ?: return@LaunchedEffect
@@ -186,12 +189,14 @@ fun GazeRoot(
             navController.navigate(Routes.reader(comicId)) { launchSingleTop = true }
             return@LaunchedEffect
         }
-        val reason = settingsViewModel.peekIncomingBackup(uri)
+        val backupError = settingsViewModel.peekIncomingBackup(uri)
         onIncomingFileConsumed()
-        if (reason == null) {
+        if (backupError == null) {
             navController.navigate(Routes.SETTINGS_BACKUP) { launchSingleTop = true }
         } else {
-            Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
+            val name = UriDisplay.displayName(uri.toString()).ifBlank { "这个文件" }
+            Toast.makeText(context, "打不开「$name」：既不是可读的漫画，也不是 Gaze 备份", Toast.LENGTH_LONG)
+                .show()
         }
     }
 
