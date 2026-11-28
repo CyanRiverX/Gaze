@@ -106,7 +106,7 @@ CBZ / CBR / CBT / CB7、ZIP / RAR / TAR / 7Z、PDF、EPUB 都可以直接加入�
 |---|---|
 | 最低版本 | Android 7.0（API 24） |
 | 目标版本 | Android 16（API 36） |
-| CPU 架构 | arm64-v8a |
+| CPU 架构 | arm64-v8a / armeabi-v7a / x86 / x86_64 |
 | 签名 | APK Signature Scheme V2 + V3 |
 
 

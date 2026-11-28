@@ -22,9 +22,10 @@ android {
         versionCode = 18
         versionName = "1.7.4"
 
-        ndk {
-            abiFilters += "arm64-v8a"
-        }
+        // 不设 ndk.abiFilters：默认带上依赖里全部 ABI（arm64-v8a / armeabi-v7a / x86 / x86_64）。
+        // 之前只留 arm64-v8a，32 位设备与 x86_64 环境装不上（INSTALL_FAILED_NO_MATCHING_ABIS）。
+        // 实测四架构只多 42 KB（lib/ 17,208 → 60,292 B），.so 走 STORED 不压缩，
+        // 不存在“加 32 位 APK 就大一倍”的问题。
         vectorDrawables { useSupportLibrary = true }
     }
 
