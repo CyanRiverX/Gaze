@@ -42,26 +42,50 @@ enum class TagPickMode(val label: String) {
 }
 
 /**
- * 批量标签选择器（增删合一）。
+ * 标签选择器（增删合一，两栏内容不同）。
  *
- * 用 [AlertDialog] 而不是底部弹层：对话框的窗口自带 `decorFitsSystemWindows`，
- * 键盘弹出时整个弹窗被抬高，底部的「新建标签」输入框始终可见；
- * 底部弹层会被键盘直接压住，各家 ROM 的补偿行为还不一致。
+ * ## 为什么「添加」和「移除」必须显示不同的列表
  *
- * 「添加 / 移除」做成面板内的切换而不是两个入口 —— 用户不必先想清楚
- * 自己是加还是删，打开看一眼再决定，少点一次。
+ * 旧版本两栏渲染的是同一份 `allTags`，用户只能靠自己记住「这本漫画现在有哪些标签」，
+ * 然后手动避开它们 —— 在一个二十个标签的库里，这等于让人凭记忆做差集。
+ * 更要命的是它让人分不清「我勾的是要加的还是要删的」，于是不敢点。
+ *
+ * 现在的规则：
+ * - **添加** 只列这组漫画**还没有**（不是每本都有）的标签 —— 已经全有的再点一次毫无意义；
+ * - **移除** 只列这组漫画**共有**的标签 —— 只有「每本都有」才谈得上「一起移除」。
+ *
+ * 单本漫画时，它的「共有标签」就是它自己的标签，两栏正好是「没有的 / 有的」，
+ * 也就是问题里说的那个分法；多选时「移除」收敛到交集，不会碰到某本本来就没有的标签。
+ *
+ * [attachedIds] 就是那个交集：调用方算好传进来，组件不去猜。
+ *
+ * ## [onImmediate] 与「应用」按钮
+ *
+ * 批量场景下用户要一次勾好几个再落库，所以有「应用」；
+ * 详情页只有一本、看得见结果，点一下就该立刻生效 —— 传 [onImmediate] 就不要按钮了。
+ * 两种模式共用同一套外观，用户不必学两遍。
  */
 @Composable
 fun GazeTagPicker(
     title: String,
     allTags: List<TagWithCount>,
+    attachedIds: Set<Long>,
     onDismiss: () -> Unit,
     onApply: (TagPickMode, Set<Long>) -> Unit,
-    onCreate: (String, TagPickMode) -> Unit
+    onCreate: (String, TagPickMode) -> Unit,
+    onImmediate: ((TagPickMode, Long) -> Unit)? = null
 ) {
     var mode by remember { mutableStateOf(TagPickMode.ADD) }
     var selected by remember { mutableStateOf(emptySet<Long>()) }
     var newName by remember { mutableStateOf("") }
+
+    // 分栏的唯一判据：这条标签是不是「这组漫画共有」。
+    val candidates = remember(allTags, attachedIds, mode) {
+        when (mode) {
+            TagPickMode.ADD -> allTags.filter { it.id !in attachedIds }
+            TagPickMode.REMOVE -> allTags.filter { it.id in attachedIds }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -100,29 +124,44 @@ fun GazeTagPicker(
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
 
-                if (allTags.isEmpty()) {
-                    Text(
-                        "还没有标签，在下面输入一个名字就能新建",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = gazeColors.inkFaint
-                    )
-                    Spacer(Modifier.height(12.dp))
-                } else {
+                // 分栏说明。用户看到「移除」里空空如也时，得知道这是**对的**，
+                // 而不是列表加载失败 —— 一个空列表最容易被误解成 bug。
+                Text(
+                    text = when {
+                        candidates.isNotEmpty() -> when (mode) {
+                            TagPickMode.ADD -> "这些标签还没有全部挂上"
+                            TagPickMode.REMOVE -> "这些标签每本都有"
+                        }
+
+                        allTags.isEmpty() -> "还没有标签，在下面输入一个名字就能新建"
+                        mode == TagPickMode.ADD -> "所有标签都已经挂上了"
+                        else -> "这些漫画没有共同的标签"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = gazeColors.inkFaint
+                )
+                Spacer(Modifier.height(8.dp))
+
+                if (candidates.isNotEmpty()) {
                     Column(
                         Modifier
                             .fillMaxWidth()
                             .height(240.dp)
                             .verticalScroll(rememberScrollState())
                     ) {
-                        allTags.forEach { tag ->
+                        candidates.forEach { tag ->
                             val checked = tag.id in selected
                             Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        selected = if (checked) selected - tag.id else selected + tag.id
+                                        if (onImmediate != null) {
+                                            onImmediate(mode, tag.id)
+                                        } else {
+                                            selected = if (checked) selected - tag.id else selected + tag.id
+                                        }
                                     }
                                     .padding(vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -172,12 +211,16 @@ fun GazeTagPicker(
                         newName = ""
                     }) { Text("新建") }
                 }
-                TextButton(
-                    onClick = { onApply(mode, selected) },
-                    enabled = selected.isNotEmpty()
-                ) { Text("应用") }
+                if (onImmediate == null) {
+                    TextButton(
+                        onClick = { onApply(mode, selected) },
+                        enabled = selected.isNotEmpty()
+                    ) { Text("应用") }
+                }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (onImmediate != null) "关闭" else "取消") }
+        }
     )
 }

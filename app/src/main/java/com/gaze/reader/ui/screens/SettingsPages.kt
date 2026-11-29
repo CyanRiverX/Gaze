@@ -422,9 +422,9 @@ fun LibrarySettingsScreen(
         subtitle = layoutSummary(settings.libraryView, settings.libraryLayout, settings.sortOrder),
         onBack = onBack
     ) {
-        SettingsSection("默认视图", icon = GazeIcons.grid(2)) {
+        SettingsSection("视图", icon = GazeIcons.grid(2)) {
             ChoiceRow(
-                label = "视图",
+                label = "默认视图",
                 options = LibraryView.entries.map { it.key to it.label },
                 selected = settings.libraryView.key,
                 onSelect = { onSetLibraryView(LibraryView.of(it)) }
@@ -439,7 +439,7 @@ fun LibrarySettingsScreen(
 
         SettingsSection("排版", icon = GazeIcons.list(true)) {
             ChoiceRow(
-                label = "排版方式",
+                label = "默认排版",
                 options = LibraryLayout.entries.map { it.key to it.label },
                 selected = settings.libraryLayout.key,
                 onSelect = { onSetLibraryLayout(LibraryLayout.of(it)) }
@@ -1475,6 +1475,19 @@ private data class ReleaseNote(val version: String, val items: List<String>)
  * 「采样率不低于显示尺寸」）对用户没有意义，完整说明留在 GitHub Release 正文。
  */
 private val CHANGELOG = listOf(
+    ReleaseNote(
+        version = "1.7.6",
+        items = listOf(
+            "从书架移除、删除标签、取消收藏、把漫画移出标签，都会先确认再动手，且都能撤销",
+            "收藏页与标签详情页也能长按多选，批量操作与书架一致",
+            "收藏页的排版跟随「书架显示」里的默认排版",
+            "书架、收藏页、标签页的排序与排版菜单都加了标题",
+            "标签选择器的「添加」只列还没挂上的，「移除」只列已有的；多选时「移除」只动共有的标签",
+            "详情页编辑标签改为点一下立即生效",
+            "修复详情页偶尔显示「还没有标签」，实际标签还在",
+            "「书架显示」里的分组标题与选项名对调，避免两个「视图」打架"
+        )
+    ),
     ReleaseNote(
         version = "1.7.5",
         items = listOf(

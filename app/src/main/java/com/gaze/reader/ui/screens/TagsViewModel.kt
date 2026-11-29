@@ -9,6 +9,8 @@ import com.gaze.reader.data.AppContainer
 import com.gaze.reader.data.db.ComicEntity
 import com.gaze.reader.data.db.TagEntity
 import com.gaze.reader.data.db.TagWithCount
+import com.gaze.reader.data.repository.DeletedTag
+import com.gaze.reader.ui.UndoSlot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +19,17 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+/**
+ * 一条短提示 + 「能不能撤销」。
+ *
+ * 三个 ViewModel（标签页、标签详情、收藏页）都要它，所以放在文件级而不是
+ * 各自的私有类里 —— 重复定义三遍只会让「撤销」这三个页面的行为慢慢分叉。
+ */
+data class UndoableMessage(
+    val text: String? = null,
+    val canUndo: Boolean = false
+)
 
 class TagsViewModel(private val container: AppContainer) : ViewModel() {
 
@@ -28,8 +41,20 @@ class TagsViewModel(private val container: AppContainer) : ViewModel() {
         .map { it.favoriteCount }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
-    private val message = MutableStateFlow<String?>(null)
-    val messages: StateFlow<String?> = message
+    /**
+     * 刚删掉的标签（可撤销）。
+     *
+     * 快照里带着这批标签各自挂过的漫画 id —— 撤销要把关系一起还回去，
+     * 只还原一个空标签等于没还原。
+     */
+    private val undoSlot = UndoSlot<List<DeletedTag>>(viewModelScope)
+
+    private data class Notice(val text: String?, val canUndo: Boolean)
+
+    private val notice = MutableStateFlow(Notice(null, false))
+
+    val message: StateFlow<UndoableMessage> = notice.map { UndoableMessage(it.text, it.canUndo) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UndoableMessage())
 
     /**
      * 批量管理。
@@ -58,9 +83,12 @@ class TagsViewModel(private val container: AppContainer) : ViewModel() {
         val ids = _selection.value
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            container.tagRepository.deleteMany(ids)
+            val deleted = container.tagRepository.deleteManyCapturing(ids)
             _selection.value = emptySet()
-            message.value = "已删除 ${ids.size} 个标签（漫画本身不受影响）"
+            show("已删除 ${deleted.size} 个标签（漫画本身不受影响）", undoable = deleted.isNotEmpty())
+            if (deleted.isNotEmpty()) {
+                undoSlot.arm(deleted) { notice.value = Notice(null, false) }
+            }
         }
     }
 
@@ -71,7 +99,7 @@ class TagsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.tagRepository.setColorMany(ids, color)
             _selection.value = emptySet()
-            message.value = "已更新 ${ids.size} 个标签的颜色"
+            show("已更新 ${ids.size} 个标签的颜色")
         }
     }
 
@@ -87,7 +115,7 @@ class TagsViewModel(private val container: AppContainer) : ViewModel() {
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
             val tag = container.tagRepository.create(trimmed, color)
-            message.value = if (tag != null) "已创建标签「${tag.name}」" else "标签创建失败"
+            show(if (tag != null) "已创建标签「${tag.name}」" else "标签创建失败")
         }
     }
 
@@ -97,7 +125,7 @@ class TagsViewModel(private val container: AppContainer) : ViewModel() {
         if (names.isEmpty()) return
         viewModelScope.launch {
             val created = container.tagRepository.createMany(names)
-            message.value = "已创建 ${created.size} 个标签"
+            show("已创建 ${created.size} 个标签")
         }
     }
 
@@ -117,13 +145,34 @@ class TagsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun deleteTag(id: Long, name: String) {
         viewModelScope.launch {
-            container.tagRepository.delete(id)
-            message.value = "已删除标签「$name」（漫画本身不受影响）"
+            val deleted = container.tagRepository.deleteCapturing(id)
+            show("已删除标签「$name」（漫画本身不受影响）", undoable = deleted != null)
+            if (deleted != null) {
+                undoSlot.arm(listOf(deleted)) { notice.value = Notice(null, false) }
+            }
+        }
+    }
+
+    /** 撤销上一次删除：标签本体、颜色、位次、以及它挂过的漫画一起回来。 */
+    fun undoDelete() {
+        val deleted = undoSlot.take() ?: return
+        viewModelScope.launch {
+            deleted.forEach { container.tagRepository.restoreDeleted(it) }
+            val restored = deleted.sumOf { it.comicIds.size }
+            show(
+                if (restored > 0) "已恢复 ${deleted.size} 个标签与其 ${restored} 条关联"
+                else "已恢复 ${deleted.size} 个标签"
+            )
         }
     }
 
     fun consumeMessage() {
-        message.value = null
+        undoSlot.cancel()
+        notice.value = Notice(null, false)
+    }
+
+    private fun show(text: String?, undoable: Boolean = false) {
+        notice.value = Notice(text, undoable)
     }
 }
 
@@ -144,13 +193,43 @@ class TagDetailViewModel(
         .flatMapLatest { container.comicRepository.observeByTag(tagId, it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /**
+     * 被移出本标签的漫画（可撤销）。
+     *
+     * 记的是 comicId 列表：这个页面里的「移除」只动**本标签**的关系，
+     * 漫画本身和其他标签都不受影响，所以撤销就是把关系原样挂回去。
+     */
+    private val undoSlot = UndoSlot<List<Long>>(viewModelScope)
+
+    private val notice = MutableStateFlow(UndoableMessage())
+
+    val message: StateFlow<UndoableMessage> = notice
+
     fun setSort(value: SortOrder) {
         sort.value = value
     }
 
     fun removeTagFrom(comicIds: Collection<Long>) {
         if (comicIds.isEmpty()) return
-        viewModelScope.launch { container.tagRepository.removeFrom(comicIds, listOf(tagId)) }
+        viewModelScope.launch {
+            val ids = comicIds.toList()
+            container.tagRepository.removeFrom(ids, listOf(tagId))
+            notice.value = UndoableMessage("已从本标签移出 ${ids.size} 本（漫画本身不受影响）", true)
+            undoSlot.arm(ids) { notice.value = UndoableMessage() }
+        }
+    }
+
+    fun undoRemove() {
+        val ids = undoSlot.take() ?: return
+        viewModelScope.launch {
+            container.tagRepository.addTo(ids, listOf(tagId))
+            notice.value = UndoableMessage("已恢复 ${ids.size} 本")
+        }
+    }
+
+    fun consumeMessage() {
+        undoSlot.cancel()
+        notice.value = UndoableMessage()
     }
 }
 
@@ -171,11 +250,37 @@ class FavoritesViewModel(private val container: AppContainer) : ViewModel() {
         .flatMapLatest { container.comicRepository.observeLibrary(LibraryFilter.FAVORITE, it, "") }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** 刚被取消收藏的漫画 id（可撤销）。 */
+    private val undoSlot = UndoSlot<List<Long>>(viewModelScope)
+
+    private val notice = MutableStateFlow(UndoableMessage())
+
+    val message: StateFlow<UndoableMessage> = notice
+
     fun setSort(value: SortOrder) {
         sortState.value = value
     }
 
-    fun removeFavorite(comicId: Long) {
-        viewModelScope.launch { container.comicRepository.setFavorite(listOf(comicId), false) }
+    fun removeFavorite(comicIds: Collection<Long>) {
+        if (comicIds.isEmpty()) return
+        viewModelScope.launch {
+            val ids = comicIds.toList()
+            container.comicRepository.setFavorite(ids, false)
+            notice.value = UndoableMessage("已取消收藏 ${ids.size} 本", true)
+            undoSlot.arm(ids) { notice.value = UndoableMessage() }
+        }
+    }
+
+    fun undoRemoveFavorite() {
+        val ids = undoSlot.take() ?: return
+        viewModelScope.launch {
+            container.comicRepository.setFavorite(ids, true)
+            notice.value = UndoableMessage("已恢复收藏 ${ids.size} 本")
+        }
+    }
+
+    fun consumeMessage() {
+        undoSlot.cancel()
+        notice.value = UndoableMessage()
     }
 }

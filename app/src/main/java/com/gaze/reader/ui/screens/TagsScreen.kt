@@ -1,5 +1,6 @@
 package com.gaze.reader.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -70,8 +71,10 @@ import com.gaze.reader.data.db.TagEntity
 import com.gaze.reader.data.db.TagWithCount
 import com.gaze.reader.domain.TagPalette
 import com.gaze.reader.ui.components.BackToTopButton
+import com.gaze.reader.ui.components.BottomNotice
 import com.gaze.reader.ui.components.ComicCover
 import com.gaze.reader.ui.components.EmptyState
+import com.gaze.reader.ui.components.GazeConfirmDialog
 import com.gaze.reader.ui.components.GazeIcons
 import com.gaze.reader.ui.components.Hairline
 import com.gaze.reader.ui.components.LazyGridScrollbar
@@ -109,12 +112,19 @@ fun TagsScreen(
     onRename: (Long, String) -> Unit,
     onSetColor: (Long, Int) -> Unit,
     onDelete: (Long, String) -> Unit,
-    onReorder: (List<Long>) -> Unit
+    onReorder: (List<Long>) -> Unit,
+    message: UndoableMessage,
+    onUndo: () -> Unit,
+    onConsumeMessage: () -> Unit
 ) {
     var editorTarget by remember { mutableStateOf<TagWithCount?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var showBatchColor by remember { mutableStateOf(false) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
+
+    // 单个删除同样要确认：它和批量删除是同一个动作，只是一次删一个。
+    // 编辑弹窗里的「删除」以前按下去就直接没了。
+    var confirmSingleDelete by remember { mutableStateOf<TagWithCount?>(null) }
 
     val selectionMode = selection.isNotEmpty()
     val gridState = rememberLazyGridState()
@@ -405,6 +415,21 @@ fun TagsScreen(
                 onDelete = { confirmBatchDelete = true }
             )
         }
+
+        // 删除标签是本页唯一的可撤销操作。以前这里弹的是 AlertDialog：
+        // 一个「已删除 2 个标签」的确认框，除了多点一次「好」什么也不能做。
+        // 撤销条把「知道了」换成了「反悔」，而且是同一个组件、同一个 5 秒窗口。
+        if (message.text != null) {
+            BottomNotice(
+                text = message.text,
+                onDismiss = {
+                    onConsumeMessage()
+                    onClearSelection()
+                },
+                actionLabel = if (message.canUndo) "撤销" else null,
+                onAction = if (message.canUndo) onUndo else null
+            )
+        }
     }
 
     if (showCreate) {
@@ -435,8 +460,10 @@ fun TagsScreen(
                 editorTarget = null
             },
             onDelete = {
-                onDelete(target.id, target.name)
+                // 先关编辑弹窗再弹确认框：两个 AlertDialog 同时挂着，
+                // 后弹的那个会盖在前一个上面，取消之后露出一个「已经被取消掉」的编辑器。
                 editorTarget = null
+                confirmSingleDelete = target
             }
         )
     }
@@ -451,26 +478,33 @@ fun TagsScreen(
         )
     }
 
+    confirmSingleDelete?.let { target ->
+        GazeConfirmDialog(
+            title = "删除标签「${target.name}」？",
+            message = "标签本身会被删除，漫画与原文件都不受影响 ——" +
+                "只是这些漫画上不再有它。\n之后还能撤销。",
+            confirmLabel = "删除",
+            destructive = true,
+            onConfirm = {
+                confirmSingleDelete = null
+                onDelete(target.id, target.name)
+            },
+            onDismiss = { confirmSingleDelete = null }
+        )
+    }
+
     if (confirmBatchDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmBatchDelete = false },
-            title = { Text("删除这 ${selection.size} 个标签？") },
-            text = {
-                Text(
-                    "标签本身会被删除，漫画与原文件都不受影响 ——" +
-                        "只是这些漫画上不再有这几个标签",
-                    style = MaterialTheme.typography.bodyMedium
-                )
+        GazeConfirmDialog(
+            title = "删除这 ${selection.size} 个标签？",
+            message = "标签本身会被删除，漫画与原文件都不受影响 ——" +
+                "只是这些漫画上不再有这几个标签。\n之后还能撤销。",
+            confirmLabel = "删除",
+            destructive = true,
+            onConfirm = {
+                confirmBatchDelete = false
+                onBatchDelete()
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmBatchDelete = false
-                    onBatchDelete()
-                }) { Text("删除", color = gazeColors.accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmBatchDelete = false }) { Text("取消") }
-            }
+            onDismiss = { confirmBatchDelete = false }
         )
     }
 }
@@ -835,23 +869,40 @@ private fun TagEditDialog(
  * 收藏页。
  *
  * 与书架的「收藏」视图**内容相同、入口不同**：书架那个是换一面墙的排列方式，
- * 这里是标签体系里的一个集合入口。所以它有自己的一套操作 ——
- * 排序、点进详情、直接取消收藏 —— 而不是把人送回书架。
+ * 这里是标签体系里的一个集合入口。
+ *
+ * 排版**跟随书架的设置**（[layout] 由调用方从设置里取），不再自己写死
+ * `GridCells.Adaptive(104.dp)` —— 同一个应用里两处「看你收藏的书」长得不一样，
+ * 只会让人怀疑自己点错了地方。长按多选、取消收藏的确认与撤销，也与书架对齐。
  */
 @Composable
 fun FavoritesScreen(
     comics: List<ComicEntity>,
+    layout: LibraryLayout,
     sort: SortOrder,
     onSortChange: (SortOrder) -> Unit,
+    message: UndoableMessage,
+    onUndo: () -> Unit,
+    onConsumeMessage: () -> Unit,
     onBack: () -> Unit,
     onOpenComic: (Long) -> Unit,
     onOpenDetail: (Long) -> Unit,
-    onRemoveFavorite: (Long) -> Unit
+    onRemoveFavorite: (Collection<Long>) -> Unit
 ) {
     val colors = gazeColors
     var sortMenu by remember { mutableStateOf(false) }
-    // 收藏页也吃「改排序后跳位置」这个 bug，修法与书架共用同一套做法。
+    var selection by remember { mutableStateOf(emptySet<Long>()) }
+
+    // 待确认的取消收藏。单张卡片上的按钮与批量栏走同一条路 ——
+    // 破坏性操作的确认不该因为「只取消一个」就省掉，否则用户永远学不会
+    // 「这个按钮点了会不会立刻生效」。
+    var pendingRemove by remember { mutableStateOf<List<Long>>(emptyList()) }
+
+    val selectionMode = selection.isNotEmpty()
     val gridState = rememberGridSortToTop(rememberLazyGridState(), sort)
+    val listState = rememberListSortToTop(rememberLazyListState(), sort)
+
+    BackHandler(enabled = selectionMode) { selection = emptySet() }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -861,7 +912,11 @@ fun FavoritesScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = colors.ink)
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                    tint = colors.ink
+                )
             }
             Icon(
                 GazeIcons.StarFilled,
@@ -892,6 +947,10 @@ fun FavoritesScreen(
                         .padding(vertical = 6.dp, horizontal = 4.dp)
                 )
                 DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                    SectionLabel(
+                        "排序方式",
+                        modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 2.dp)
+                    )
                     SortOrder.entries.forEach { order ->
                         DropdownMenuItem(
                             text = {
@@ -922,73 +981,90 @@ fun FavoritesScreen(
         }
 
         Box(Modifier.weight(1f)) {
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Adaptive(minSize = 104.dp),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 96.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(comics, key = { it.id }) { comic ->
-                    Column(Modifier.fillMaxWidth()) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .combinedClickableCompat(
-                                    onClick = { onOpenComic(comic.id) },
-                                    onLongClick = { onOpenDetail(comic.id) }
-                                )
-                        ) {
-                            ComicCover(
-                                coverPath = comic.coverPath,
-                                title = comic.title,
-                                modifier = Modifier.fillMaxWidth().aspectRatio(0.7f)
-                            )
-                            Icon(
-                                GazeIcons.StarFilled,
-                                contentDescription = "已收藏",
-                                tint = colors.accent,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(5.dp)
-                                    .size(13.dp)
-                            )
-                        }
-                        Spacer(Modifier.height(7.dp))
-                        Text(
-                            text = comic.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(5.dp))
-                        ThinProgress(progress = comic.progress)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "取消收藏",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.inkFaint,
-                            modifier = Modifier.clickable { onRemoveFavorite(comic.id) }
-                        )
-                    }
-                }
+            ComicCollection(
+                comics = comics,
+                layout = layout,
+                selected = selection,
+                selectionMode = selectionMode,
+                gridState = gridState,
+                listState = listState,
+                onOpen = onOpenComic,
+                onToggleSelect = { selection = selection.toggle(it) },
+                // 卡片上的小按钮只发起请求，真正落库要过确认框。
+                onRemoveFromTag = { id -> pendingRemove = listOf(id) },
+                removeLabel = "取消收藏"
+            )
+            // 两种滚动容器的状态类型不同，重载必须显式分开写 ——
+            // `if (...) gridState else listState` 的公共类型是 Any，选不到重载。
+            val topButtonModifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = if (message.text != null) 88.dp else 20.dp)
+            if (layout.isGrid) {
+                BackToTopButton(state = gridState, modifier = topButtonModifier)
+            } else {
+                BackToTopButton(state = listState, modifier = topButtonModifier)
             }
-            LazyGridScrollbar(
-                state = gridState,
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 2.dp)
-            )
-            BackToTopButton(
-                state = gridState,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 20.dp)
-            )
+
+            if (selectionMode) {
+                CollectionBatchBar(
+                    count = selection.size,
+                    actionLabel = "取消收藏",
+                    onClear = { selection = emptySet() },
+                    onSelectAll = { selection = comics.mapTo(HashSet()) { it.id } },
+                    onAction = { pendingRemove = selection.toList() },
+                    // 长按进了多选之后，详情页得另找入口 —— 书架是这么给的，
+                    // 这里也照给。只选了一本时才有意义：一批漫画只有一个详情页。
+                    onDetail = if (selection.size == 1) {
+                        { onOpenDetail(selection.first()) }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
+
+            if (message.text != null) {
+                BottomNotice(
+                    text = message.text,
+                    onDismiss = {
+                        onConsumeMessage()
+                        selection = emptySet()
+                    },
+                    actionLabel = if (message.canUndo) "撤销" else null,
+                    onAction = if (message.canUndo) onUndo else null,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .then(if (selectionMode) Modifier.padding(bottom = 78.dp) else Modifier)
+                )
+            }
         }
+    }
+
+    val removing = pendingRemove
+    if (removing.isNotEmpty()) {
+        GazeConfirmDialog(
+            title = if (removing.size == 1) "取消收藏？" else "取消收藏这 ${removing.size} 本？",
+            message = "只会取消收藏标记，漫画本身、阅读进度与标签都不受影响。\n之后还能撤销。",
+            confirmLabel = "取消收藏",
+            destructive = true,
+            onConfirm = {
+                pendingRemove = emptyList()
+                onRemoveFavorite(removing)
+                selection = emptySet()
+            },
+            onDismiss = { pendingRemove = emptyList() }
+        )
     }
 }
 
 // ==================================================================== 标签详情
 
+/**
+ * 某个标签下的漫画。
+ *
+ * 与书架共用 `ComicCollection`（同一个排版、同一张卡片），长按同样进入多选，
+ * 「移除此标签」同样要确认 + 可撤销 —— 这三条以前它一条都没有。
+ */
 @Composable
 fun TagDetailScreen(
     tag: TagEntity?,
@@ -997,15 +1073,24 @@ fun TagDetailScreen(
     layout: LibraryLayout,
     sort: SortOrder,
     onSortChange: (SortOrder) -> Unit,
+    message: UndoableMessage,
+    onUndo: () -> Unit,
+    onConsumeMessage: () -> Unit,
     onBack: () -> Unit,
     onOpenComic: (Long) -> Unit,
-    onRemoveFromTag: (Long) -> Unit
+    onRemoveFromTag: (Collection<Long>) -> Unit
 ) {
     val colors = gazeColors
     var sortMenu by remember { mutableStateOf(false) }
+    var selection by remember { mutableStateOf(emptySet<Long>()) }
+    var pendingRemove by remember { mutableStateOf<List<Long>>(emptyList()) }
+
+    val selectionMode = selection.isNotEmpty()
     // 标签详情与书架共用同一套做法：改排序后回顶部。
     val gridState = rememberGridSortToTop(rememberLazyGridState(), sort)
     val listState = rememberListSortToTop(rememberLazyListState(), sort)
+
+    BackHandler(enabled = selectionMode) { selection = emptySet() }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -1015,7 +1100,11 @@ fun TagDetailScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = colors.ink)
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                    tint = colors.ink
+                )
             }
             Box(
                 Modifier
@@ -1042,9 +1131,20 @@ fun TagDetailScreen(
                         .padding(vertical = 6.dp, horizontal = 4.dp)
                 )
                 DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                    SectionLabel(
+                        "排序方式",
+                        modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 2.dp)
+                    )
                     SortOrder.entries.forEach { order ->
                         DropdownMenuItem(
-                            text = { Text(order.label, style = MaterialTheme.typography.bodyMedium) },
+                            text = {
+                                Text(
+                                    order.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (order == sort) colors.accent
+                                    else MaterialTheme.colorScheme.onBackground
+                                )
+                            },
                             onClick = {
                                 onSortChange(order)
                                 sortMenu = false
@@ -1068,25 +1168,129 @@ fun TagDetailScreen(
                 ComicCollection(
                     comics = comics,
                     layout = layout,
-                    selected = emptySet(),
-                    selectionMode = false,
+                    selected = selection,
+                    selectionMode = selectionMode,
                     gridState = gridState,
                     listState = listState,
                     onOpen = onOpenComic,
-                    onToggleSelect = {},
-                    onRemoveFromTag = onRemoveFromTag
+                    onToggleSelect = { selection = selection.toggle(it) },
+                    onRemoveFromTag = { id -> pendingRemove = listOf(id) },
+                    removeLabel = "移除此标签"
                 )
-                // 两种滚动容器的状态类型不同，重载必须显式分开写 ——
-                // `if (...) gridState else listState` 的公共类型是 Any，选不到重载。
                 val topButtonModifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 20.dp, bottom = 20.dp)
+                    .padding(end = 20.dp, bottom = if (message.text != null) 88.dp else 20.dp)
                 if (layout.isGrid) {
                     BackToTopButton(state = gridState, modifier = topButtonModifier)
                 } else {
                     BackToTopButton(state = listState, modifier = topButtonModifier)
                 }
+
+                if (selectionMode) {
+                    CollectionBatchBar(
+                        count = selection.size,
+                        actionLabel = "移除此标签",
+                        onClear = { selection = emptySet() },
+                        onSelectAll = { selection = comics.mapTo(HashSet()) { it.id } },
+                        onAction = { pendingRemove = selection.toList() },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
+
+                if (message.text != null) {
+                    BottomNotice(
+                        text = message.text,
+                        onDismiss = {
+                            onConsumeMessage()
+                            selection = emptySet()
+                        },
+                        actionLabel = if (message.canUndo) "撤销" else null,
+                        onAction = if (message.canUndo) onUndo else null,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .then(if (selectionMode) Modifier.padding(bottom = 78.dp) else Modifier)
+                    )
+                }
             }
+        }
+    }
+
+    val removing = pendingRemove
+    if (removing.isNotEmpty()) {
+        GazeConfirmDialog(
+            title = if (removing.size == 1) "从「${tag?.name ?: "标签"}」移出？"
+            else "从「${tag?.name ?: "标签"}」移出这 ${removing.size} 本？",
+            message = "只会去掉这些漫画与本标签的关联，漫画本身、阅读进度和其他标签都不受影响。\n之后还能撤销。",
+            confirmLabel = "移出",
+            destructive = true,
+            onConfirm = {
+                pendingRemove = emptyList()
+                onRemoveFromTag(removing)
+                selection = emptySet()
+            },
+            onDismiss = { pendingRemove = emptyList() }
+        )
+    }
+}
+
+/**
+ * 选中集合的取反。
+ *
+ * 收藏页与标签详情页各写一遍 `if (id in s) s - id else s + id` 只会让两边
+ * 在某个版本里悄悄分叉，抽出来共用。
+ */
+private fun Set<Long>.toggle(id: Long): Set<Long> = if (id in this) this - id else this + id
+
+/**
+ * 集合页（收藏 / 某个标签）的批量操作栏。
+ *
+ * 与书架的批量栏同一套视觉，但只有**一个**动作：这些页面里的批量操作
+ * 就只有「把这一批拿掉」。把书架那一整排（收藏 / 标签 / 详情 / 移除）
+ * 搬过来会给出这个页面根本没有的能力。
+ */
+@Composable
+private fun CollectionBatchBar(
+    count: Int,
+    actionLabel: String,
+    onClear: () -> Unit,
+    onSelectAll: () -> Unit,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** 非空时多给一个「详情」入口。选中的不是恰好一本时传 null —— 一批漫画没有共同详情页。 */
+    onDetail: (() -> Unit)? = null
+) {
+    val colors = gazeColors
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Hairline(strong = true)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onClear) {
+                Icon(Icons.Default.Close, contentDescription = "退出选择", tint = colors.ink)
+            }
+            Text(
+                text = "已选 $count 本",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.ink
+            )
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onSelectAll) {
+                Text("全选", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+        ) {
+            if (onDetail != null) {
+                BatchAction("详情", onDetail, Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+            }
+            BatchAction(actionLabel, onAction, Modifier.weight(1f), destructive = true)
         }
     }
 }

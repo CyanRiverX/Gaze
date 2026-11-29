@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -252,6 +253,34 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         prefs.value = prefs.value.copy(selected = all)
     }
 
+    /**
+     * 选中这批漫画**共有的**标签。
+     *
+     * 批量标签面板要靠它分栏：「移除」只列共有标签（有一本没有就不该出现在
+     * 移除里 —— 那本本来就没有，移了也是空操作，但会让用户以为自己在删别人的标签），
+     * 「添加」只列不是每本都有的标签（每本都有的再「添加」一次没有任何意义）。
+     *
+     * 只有一本时，交集就是它自己的标签，规则退化成分栏的唯一正解。
+     */
+    val selectedTagIntersection: StateFlow<Set<Long>> = prefs
+        .map { it.selected }
+        .distinctUntilChanged()
+        .flatMapLatest { ids ->
+            if (ids.isEmpty()) {
+                flowOf(emptySet())
+            } else {
+                container.tagRepository.observeAllRelations().map { relations ->
+                    val byComic = relations.groupBy({ it.comicId }, { it.tagId })
+                    // 从第一本出发逐个求交，避免对每个标签都扫一遍全部漫画。
+                    val first = byComic[ids.first()]?.toSet() ?: emptySet()
+                    ids.drop(1).fold(first) { acc, id ->
+                        if (acc.isEmpty()) acc else acc intersect (byComic[id]?.toSet() ?: emptySet())
+                    }
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
     // ------------------------------------------------------------ 批量操作
 
     /**
@@ -430,6 +459,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private companion object {
-        const val UNDO_WINDOW_MS = 5_000L
+        /** 撤销窗口时长：全应用同一处定义（见 [com.gaze.reader.ui.UndoSlot]）。 */
+        const val UNDO_WINDOW_MS = com.gaze.reader.ui.UndoSlot.UNDO_WINDOW_MS
     }
 }

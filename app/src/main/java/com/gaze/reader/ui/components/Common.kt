@@ -32,10 +32,15 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -736,4 +741,101 @@ fun rememberListSortToTop(state: LazyListState, sortKey: Any?): LazyListState {
         state.scrollToItem(0)
     }
     return state
+}
+
+// ==================================================================== 破坏性操作的公共件
+
+/**
+ * 破坏性操作的二次确认。
+ *
+ * 收口成一个组件而不是各页各写一个 `AlertDialog`，理由只有一个：
+ * **同一类动作的措辞必须一模一样**。用户第一次在详情页学会「移除记录不动原文件」，
+ * 到了书架批量、标签页、收藏页看到的就该是同一句话，而不是每个页面
+ * 各自表述成「删除」——那会让人以为原文件真的没了。
+ *
+ * [destructive] 只影响确认按钮的颜色，不影响文案：语义上的「危险」由标题与正文
+ * 说清楚，不靠红色吓人。
+ */
+@Composable
+fun GazeConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    dismissLabel: String = "取消",
+    destructive: Boolean = false
+) {
+    val colors = gazeColors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+        text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(
+                    confirmLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (destructive) colors.accent else MaterialTheme.colorScheme.onSurface
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(dismissLabel, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    )
+}
+
+/**
+ * 底部通知条（可带一个动作按钮，通常是「撤销」）。
+ *
+ * 贴在**导航栏正上方**，与阅读页的底栏、书架页的悬浮入口形成同一条视觉基线 ——
+ * 之前飘在顶部时会盖住搜索框，用户还以为是页面标题变了。
+ *
+ * 提到 `Common.kt` 是为了让书架、标签页、收藏页、标签详情页共用同一条通知：
+ * 撤销窗口只有 5 秒，用户必须能在任何一页第一眼认出「这就是刚才那条」。
+ */
+@Composable
+fun BottomNotice(
+    text: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    val colors = gazeColors
+    Row(
+        modifier
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(3.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, colors.hairline, RoundedCornerShape(3.dp))
+            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.width(2.dp).height(14.dp).background(colors.accent))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.ink,
+            modifier = Modifier.weight(1f)
+        )
+        if (actionLabel != null && onAction != null) {
+            TextButton(onClick = onAction) {
+                Text(actionLabel, style = MaterialTheme.typography.bodySmall, color = colors.accent)
+            }
+        }
+        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+            Icon(
+                Icons.Default.Close,
+                contentDescription = "关闭",
+                tint = colors.inkFaint,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
 }

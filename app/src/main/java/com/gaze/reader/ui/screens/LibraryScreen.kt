@@ -78,8 +78,10 @@ import com.gaze.reader.data.db.ComicEntity
 import com.gaze.reader.data.db.ShelfGroup
 import com.gaze.reader.scan.ScanPhase
 import com.gaze.reader.ui.components.BackToTopButton
+import com.gaze.reader.ui.components.BottomNotice
 import com.gaze.reader.ui.components.ComicCover
 import com.gaze.reader.ui.components.EmptyState
+import com.gaze.reader.ui.components.GazeConfirmDialog
 import com.gaze.reader.ui.components.GazeIcons
 import com.gaze.reader.ui.components.Hairline
 import com.gaze.reader.ui.components.LazyGridScrollbar
@@ -130,6 +132,7 @@ fun LibraryScreen(
 ) {
     var groupCoverTarget by remember { mutableStateOf<ShelfGroup?>(null) }
     var showSelectionDetail by remember { mutableStateOf(false) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
 
     // 滚动状态提升到这一层：顶部菜单的自动收起要靠它判断「有没有滚离顶部」。
     //
@@ -361,7 +364,7 @@ fun LibraryScreen(
                 BottomNotice(
                     text = text,
                     actionLabel = if (state.canUndoRemove) "撤销" else null,
-                    onAction = onUndoRemove,
+                    onAction = if (state.canUndoRemove) onUndoRemove else null,
                     onDismiss = onConsumeMessage,
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
@@ -384,9 +387,26 @@ fun LibraryScreen(
                         showSelectionDetail = true
                     }
                 },
-                onDelete = onBatchDelete
+                onDelete = { confirmBatchDelete = true }
             )
         }
+    }
+
+    // 批量移除的二次确认 —— 与详情页「从书架移除」同一个框、同一个措辞结构。
+    // 批量删掉的是 N 条记录连同各自的进度与标签，比单本更该问一句。
+    if (confirmBatchDelete) {
+        GazeConfirmDialog(
+            title = "移除这 ${state.selected.size} 本？",
+            message = "只会移除 Gaze 里的记录（阅读进度与标签也会一并清除）。\n" +
+                "原始漫画文件不会被删除，之后还能撤销。",
+            confirmLabel = "移除",
+            destructive = true,
+            onConfirm = {
+                confirmBatchDelete = false
+                onBatchDelete()
+            },
+            onDismiss = { confirmBatchDelete = false }
+        )
     }
 
     // 长按书架文件夹 -> 换封面
@@ -482,6 +502,7 @@ private fun ToolbarRow(
                 )
             }
             DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
+                SectionLabel("排序方式", modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 2.dp))
                 SortOrder.entries.forEach { order ->
                     DropdownMenuItem(
                         text = {
@@ -523,6 +544,7 @@ private fun ToolbarRow(
                 )
             }
             DropdownMenu(expanded = layoutOpen, onDismissRequest = { layoutOpen = false }) {
+                SectionLabel("排版方式", modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 2.dp))
                 LibraryLayout.entries.forEach { candidate ->
                     DropdownMenuItem(
                         text = {
@@ -727,8 +749,9 @@ private fun GroupCoverDialog(
  * 刻意**不私有**：标签详情页要跟着书架的视图走（同一个排版、同一张卡片），
  * 复制一份出来的话，以后改卡片样式必然只改到一半。
  *
- * [onRemoveFromTag] 是标签详情页专属的额外动作（书架上没有这个概念），
- * 传 null 时卡片就完全和书架一致。
+ * [onRemoveFromTag] 是标签详情页 / 收藏页专属的额外动作（书架上没有这个概念），
+ * 传 null 时卡片就完全和书架一致。按钮文案由 [removeLabel] 决定 ——
+ * 同一处代码在标签详情里叫「移除此标签」、在收藏页里叫「取消收藏」。
  */
 @Composable
 fun ComicCollection(
@@ -740,7 +763,8 @@ fun ComicCollection(
     listState: LazyListState,
     onOpen: (Long) -> Unit,
     onToggleSelect: (Long) -> Unit,
-    onRemoveFromTag: ((Long) -> Unit)? = null
+    onRemoveFromTag: ((Long) -> Unit)? = null,
+    removeLabel: String = "移除此标签"
 ) {
     if (layout.isGrid) {
         Box(Modifier.fillMaxSize()) {
@@ -760,7 +784,8 @@ fun ComicCollection(
                         selectionMode = selectionMode,
                         onClick = { if (selectionMode) onToggleSelect(comic.id) else onOpen(comic.id) },
                         onLongClick = { onToggleSelect(comic.id) },
-                        onRemoveFromTag = onRemoveFromTag?.let { remove -> { remove(comic.id) } }
+                        onRemoveFromTag = onRemoveFromTag?.let { remove -> { remove(comic.id) } },
+                        removeLabel = removeLabel
                     )
                 }
             }
@@ -785,7 +810,8 @@ fun ComicCollection(
                         selectionMode = selectionMode,
                         onClick = { if (selectionMode) onToggleSelect(comic.id) else onOpen(comic.id) },
                         onLongClick = { onToggleSelect(comic.id) },
-                        onRemoveFromTag = onRemoveFromTag?.let { remove -> { remove(comic.id) } }
+                        onRemoveFromTag = onRemoveFromTag?.let { remove -> { remove(comic.id) } },
+                        removeLabel = removeLabel
                     )
                 }
             }
@@ -805,7 +831,8 @@ private fun GridCard(
     selectionMode: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onRemoveFromTag: (() -> Unit)? = null
+    onRemoveFromTag: (() -> Unit)? = null,
+    removeLabel: String = "移除此标签"
 ) {
     val colors = gazeColors
     Column(
@@ -878,7 +905,7 @@ private fun GridCard(
         if (onRemoveFromTag != null) {
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "移除此标签",
+                text = removeLabel,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkFaint,
                 modifier = Modifier.clickable(onClick = onRemoveFromTag)
@@ -895,7 +922,8 @@ private fun ListRow(
     selectionMode: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onRemoveFromTag: (() -> Unit)? = null
+    onRemoveFromTag: (() -> Unit)? = null,
+    removeLabel: String = "移除此标签"
 ) {
     val colors = gazeColors
     Column {
@@ -954,7 +982,7 @@ private fun ListRow(
             if (onRemoveFromTag != null) {
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    text = "移除",
+                    text = removeLabel,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkFaint,
                     modifier = Modifier.clickable(onClick = onRemoveFromTag)
@@ -1037,50 +1065,6 @@ private fun ContinueReadingFab(
                 Spacer(Modifier.height(5.dp))
                 ThinProgress(progress = comic.progress)
             }
-        }
-    }
-}
-
-/**
- * 底部通知条。
- *
- * 贴在**导航栏正上方**，与阅读页的底栏、书架页的悬浮窗形成同一条视觉基线 ——
- * 之前飘在顶部时会盖住搜索框，用户还以为是页面标题变了。
- */
-@Composable
-private fun BottomNotice(
-    text: String,
-    actionLabel: String?,
-    onAction: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = gazeColors
-    Row(
-        modifier
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(3.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(1.dp, colors.hairline, RoundedCornerShape(3.dp))
-            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(Modifier.width(2.dp).height(14.dp).background(colors.accent))
-        Spacer(Modifier.width(10.dp))
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.ink,
-            modifier = Modifier.weight(1f)
-        )
-        if (actionLabel != null) {
-            TextButton(onClick = onAction) {
-                Text(actionLabel, style = MaterialTheme.typography.bodySmall, color = colors.accent)
-            }
-        }
-        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.Close, contentDescription = "关闭", tint = colors.inkFaint, modifier = Modifier.size(16.dp))
         }
     }
 }

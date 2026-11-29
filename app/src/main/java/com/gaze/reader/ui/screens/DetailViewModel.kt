@@ -49,17 +49,38 @@ class DetailViewModel(
         viewModelScope.launch { container.comicRepository.toggleFavorite(comicId) }
     }
 
-    /** 标签编辑器的保存：整体替换，内部做差集。 */
-    fun setTags(tagIds: Collection<Long>) {
-        viewModelScope.launch { container.tagRepository.setTagsOf(comicId, tagIds) }
+    /**
+     * 给这本漫画加一个标签。
+     *
+     * 以前这里是 [setTags]：界面把「勾选后的全集」传进来、仓库做整体替换。
+     * 那条路有个藏得很深的坑 —— 界面上的全集是从 `allTags` 与 `tags` 两个流
+     * 拼出来的，而这两个流首帧都是 `emptyList()`。用户在首帧点一下保存，
+     * 传下去的就是空集，仓库老老实实把这本漫画的标签**全删了**。
+     * 这正是「详情页显示没有标签，其实标签还在库里」的第一嫌疑。
+     *
+     * 改成增量之后这个坑从结构上不存在了：加就是加、删就是删，
+     * 没有任何一条路径会因为「界面还没加载完」而删掉用户的数据。
+     */
+    fun attachTag(tagId: Long) {
+        viewModelScope.launch { container.tagRepository.addTo(listOf(comicId), listOf(tagId)) }
     }
 
-    fun createAndAttach(name: String) {
+    /** 从这本漫画上拿掉一个标签。只动这一个关联。 */
+    fun detachTag(tagId: Long) {
+        viewModelScope.launch { container.tagRepository.removeFrom(listOf(comicId), listOf(tagId)) }
+    }
+
+    /**
+     * 新建标签。
+     *
+     * [attach] 为 true 时顺手挂到这本漫画上 —— 用户在「添加」面板里新建一个标签，
+     * 期待的是「建好并且打上」；在「移除」面板里新建，期待的是「先有这个标签」，
+     * 那时就不该塞进这本漫画。
+     */
+    fun createTag(name: String, attach: Boolean) {
         viewModelScope.launch {
             val tag = container.tagRepository.create(name) ?: return@launch
-            val current = container.tagRepository.tagIdsOfComic(comicId).toMutableSet()
-            current += tag.id
-            container.tagRepository.setTagsOf(comicId, current)
+            if (attach) container.tagRepository.addTo(listOf(comicId), listOf(tag.id))
         }
     }
 

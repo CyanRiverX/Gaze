@@ -8,6 +8,17 @@ import com.gaze.reader.domain.TagPalette
 import kotlinx.coroutines.flow.Flow
 
 /**
+ * 刚被删掉的标签，撤销时按原样写回。
+ *
+ * 带上 [comicIds] 是必须的：标签的价值在于它管着哪些漫画，
+ * 只还原标签本体等于「撤销」了一个空壳。
+ */
+data class DeletedTag(
+    val tag: TagEntity,
+    val comicIds: List<Long>
+)
+
+/**
  * 标签仓库。
  *
  * 核心是文档第五章那条**按差集写入**的规则：
@@ -136,6 +147,43 @@ class TagRepository(private val tagDao: TagDao) {
 
     suspend fun deleteMany(ids: Collection<Long>) {
         ids.forEach { delete(it) }
+    }
+
+    /**
+     * 删除标签并留下可还原的快照。
+     *
+     * 与 [delete] 的区别只有一件事：**删之前先把本体和它挂过的漫画一起记下来**。
+     * 撤销窗口只有 5 秒，但用户在这 5 秒里期待的是「标签连同它管着的那几十本
+     * 一起回来」，而不是回来一个空标签 —— 后者等于把关系全丢了，
+     * 用户还得一本一本重新打一遍。
+     */
+    suspend fun deleteCapturing(id: Long): DeletedTag? {
+        val tag = tagDao.getById(id) ?: return null
+        val comicIds = tagDao.comicIdsOfTag(id)
+        tagDao.detachAllFromTag(id)
+        tagDao.deleteById(id)
+        return DeletedTag(tag, comicIds)
+    }
+
+    /** 批量版本的 [deleteCapturing]。 */
+    suspend fun deleteManyCapturing(ids: Collection<Long>): List<DeletedTag> =
+        ids.mapNotNull { deleteCapturing(it) }
+
+    /**
+     * 把 [deleteCapturing] 删掉的标签原样写回去（撤销用）。
+     *
+     * 走 [restore] 而不是 [create]，是为了把 `createdAt` 与 `sortOrder` 也还回去：
+     * 否则撤销回来的标签会跳到列表末尾 —— 用户刚删错一个标签，
+     * 撤销后它跑到了另一头，还得自己再拖一次。
+     */
+    suspend fun restoreDeleted(deleted: DeletedTag) {
+        val id = restore(
+            name = deleted.tag.name,
+            color = deleted.tag.color,
+            createdAt = deleted.tag.createdAt,
+            sortOrder = deleted.tag.sortOrder
+        )
+        if (id > 0L && deleted.comicIds.isNotEmpty()) attachAll(id, deleted.comicIds)
     }
 
     /**

@@ -61,11 +61,15 @@ import com.gaze.reader.data.db.TagEntity
 import com.gaze.reader.data.db.TagWithCount
 import com.gaze.reader.domain.UriDisplay
 import com.gaze.reader.ui.components.BackToTopButton
+import com.gaze.reader.ui.components.BottomNotice
 import com.gaze.reader.ui.components.ComicCover
+import com.gaze.reader.ui.components.GazeConfirmDialog
 import com.gaze.reader.ui.components.GazeIcons
+import com.gaze.reader.ui.components.GazeTagPicker
 import com.gaze.reader.ui.components.Hairline
 import com.gaze.reader.ui.components.ScrollStateScrollbar
 import com.gaze.reader.ui.components.SectionLabel
+import com.gaze.reader.ui.components.TagPickMode
 import com.gaze.reader.ui.components.ThinProgress
 import com.gaze.reader.ui.components.scrolledBeyond
 import com.gaze.reader.ui.theme.gazeColors
@@ -104,8 +108,9 @@ fun DetailScreen(
     onBack: () -> Unit,
     onRead: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onSetTags: (Collection<Long>) -> Unit,
-    onCreateTag: (String) -> Unit,
+    onAttachTag: (Long) -> Unit,
+    onDetachTag: (Long) -> Unit,
+    onCreateTag: (String, Boolean) -> Unit,
     onRename: (String, String) -> Unit,
     onSetMetadata: (String?, Int?, String?) -> Unit,
     onRemove: () -> Unit,
@@ -344,44 +349,38 @@ fun DetailScreen(
         }
     }
 
-    // 移除后的撤销条：贴在底部，5 秒内可以反悔
+    // 移除后的撤销条：贴在底部，5 秒内可以反悔。
+    // 用公共件而不是自己画一条 —— 收藏页、标签页、书架批量移除用的是同一条，
+    // 用户得在任何一页都一眼认出「这就是刚才那条」。
+    // 这里不给关闭回调：详情页这条严格意义上是「撤销窗口」，只能撤销或者等它自己消失。
     if (removed) {
-        Row(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .padding(12.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(3.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .border(1.dp, colors.hairline, RoundedCornerShape(3.dp))
-                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(Modifier.width(2.dp).height(14.dp).background(colors.accent))
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = "已从书架移除，原文件未删除",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.ink,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = onUndoRemove) {
-                Text("撤销", style = MaterialTheme.typography.bodySmall, color = colors.accent)
-            }
-        }
+        BottomNotice(
+            text = "已从书架移除，原文件未删除",
+            onDismiss = {},
+            modifier = Modifier.align(Alignment.BottomCenter),
+            actionLabel = "撤销",
+            onAction = onUndoRemove
+        )
     }
     }
 
     if (showTagEditor) {
-        TagPickerDialog(
+        // 与书架批量标签共用同一个选择器：两栏分列表、点一下立即生效。
+        // 以前这里是自带的 TagPickerDialog（单列表 + 勾选 + 「保存」），
+        // 那条路同时埋着「首帧空集把标签全删了」的雷 —— 见 DetailViewModel.attachTag。
+        GazeTagPicker(
+            title = "编辑标签",
             allTags = allTags,
-            selected = tags.map { it.id }.toSet(),
+            attachedIds = tags.map { it.id }.toSet(),
             onDismiss = { showTagEditor = false },
-            onConfirm = { ids ->
-                onSetTags(ids)
-                showTagEditor = false
-            },
-            onCreate = { name -> onCreateTag(name) }
+            onApply = { _, _ -> },
+            onCreate = { name, mode -> onCreateTag(name, mode == TagPickMode.ADD) },
+            onImmediate = { mode, tagId ->
+                when (mode) {
+                    TagPickMode.ADD -> onAttachTag(tagId)
+                    TagPickMode.REMOVE -> onDetachTag(tagId)
+                }
+            }
         )
     }
 
@@ -428,23 +427,17 @@ fun DetailScreen(
     }
 
     if (confirmRemove) {
-        AlertDialog(
-            onDismissRequest = { confirmRemove = false },
-            title = { Text("从书架移除？") },
-            text = {
-                Text(
-                    "只会移除 Gaze 里的记录（阅读进度与标签也会一并清除）。\n" +
-                        "原始漫画文件不会被删除",
-                    style = MaterialTheme.typography.bodyMedium
-                )
+        GazeConfirmDialog(
+            title = "从书架移除？",
+            message = "只会移除 Gaze 里的记录（阅读进度与标签也会一并清除）。\n" +
+                "原始漫画文件不会被删除，之后还能撤销。",
+            confirmLabel = "移除",
+            destructive = true,
+            onConfirm = {
+                confirmRemove = false
+                onRemove()
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmRemove = false
-                    onRemove()
-                }) { Text("移除", color = colors.accent) }
-            },
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("取消") } }
+            onDismiss = { confirmRemove = false }
         )
     }
 }
@@ -677,97 +670,6 @@ private fun TagPill(name: String, color: Color) {
         Spacer(Modifier.width(6.dp))
         Text(name, style = MaterialTheme.typography.bodySmall, color = gazeColors.ink)
     }
-}
-
-@Composable
-private fun TagPickerDialog(
-    allTags: List<TagWithCount>,
-    selected: Set<Long>,
-    onDismiss: () -> Unit,
-    onConfirm: (Set<Long>) -> Unit,
-    onCreate: (String) -> Unit
-) {
-    var current by remember { mutableStateOf(selected) }
-    var newName by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("编辑标签") },
-        text = {
-            Column {
-                if (allTags.isEmpty()) {
-                    Text(
-                        "还没有标签，在下面输入一个名字就能新建",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = gazeColors.inkFaint
-                    )
-                    Spacer(Modifier.height(12.dp))
-                } else {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(220.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        allTags.forEach { tag ->
-                            val checked = tag.id in current
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        current = if (checked) current - tag.id else current + tag.id
-                                    }
-                                    .padding(vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(tag.color))
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = tag.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (checked) {
-                                    Text(
-                                        "✓",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = gazeColors.accent
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                }
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    singleLine = true,
-                    label = { Text("新建标签") },
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Row {
-                if (newName.isNotBlank()) {
-                    TextButton(onClick = {
-                        onCreate(newName.trim())
-                        newName = ""
-                    }) { Text("新建") }
-                }
-                TextButton(onClick = { onConfirm(current) }) { Text("保存") }
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
 }
 
 @Composable

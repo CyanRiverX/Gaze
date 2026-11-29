@@ -24,11 +24,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -227,7 +225,13 @@ fun GazeRoot(
                 ScreenInsets { TagsRoute(container = container, navController = navController) }
             }
             composable(Routes.FAVORITES) {
-                ScreenInsets { FavoritesRoute(container = container, navController = navController) }
+                ScreenInsets {
+                    FavoritesRoute(
+                        container = container,
+                        navController = navController,
+                        settings = settings
+                    )
+                }
             }
             composable(Routes.SETTINGS) {
                 ScreenInsets {
@@ -410,6 +414,11 @@ private fun LibraryRoute(
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
 
+    // 多选时这批漫画**共有**的标签。标签选择器的「移除」栏只认这一份 ——
+    // 一栏里出现「只给其中两本挂过」的标签，点下去就变成「你以为在删共有标签，
+    // 其实删了什么得看库里的交集」，那是猜谜。
+    val attachedTags by viewModel.selectedTagIntersection.collectAsStateWithLifecycle()
+
     var tagPicker by remember { mutableStateOf(false) }
 
     // 点进某个书架文件夹时只记 key，组对象本身从最新状态里取 ——
@@ -515,6 +524,7 @@ private fun LibraryRoute(
         GazeTagPicker(
             title = "批量标签",
             allTags = allTags,
+            attachedIds = attachedTags,
             onDismiss = { tagPicker = false },
             onApply = { mode, ids ->
                 viewModel.applyTagsToSelection(
@@ -545,21 +555,12 @@ private fun TagsRoute(container: AppContainer, navController: NavController) {
     val viewModel: TagsViewModel = viewModel(factory = AppViewModelProvider.Factory)
     val tags by viewModel.tags.collectAsStateWithLifecycle()
     val favoriteCount by viewModel.favoriteCount.collectAsStateWithLifecycle()
-    val message by viewModel.messages.collectAsStateWithLifecycle()
+    val message by viewModel.message.collectAsStateWithLifecycle()
     val selection by viewModel.selection.collectAsStateWithLifecycle()
 
     // 批量选择中按返回先退出选择 —— 与书架页同一条规则：
     // 有层级就先退层级，别一步把应用关掉。
     BackHandler(enabled = selection.isNotEmpty()) { viewModel.clearSelection() }
-
-    message?.let {
-        AlertDialog(
-            onDismissRequest = viewModel::consumeMessage,
-            title = { Text("提示") },
-            text = { Text(it) },
-            confirmButton = { TextButton(onClick = viewModel::consumeMessage) { Text("好") } }
-        )
-    }
 
     TagsScreen(
         tags = tags,
@@ -576,7 +577,10 @@ private fun TagsRoute(container: AppContainer, navController: NavController) {
         onRename = viewModel::renameTag,
         onSetColor = viewModel::setColor,
         onDelete = viewModel::deleteTag,
-        onReorder = viewModel::reorder
+        onReorder = viewModel::reorder,
+        message = message,
+        onUndo = viewModel::undoDelete,
+        onConsumeMessage = viewModel::consumeMessage
     )
 }
 
@@ -590,15 +594,25 @@ private fun TagsRoute(container: AppContainer, navController: NavController) {
  * 两个入口长得一样、点下去都到同一处，用户会以为自己点错了。
  */
 @Composable
-private fun FavoritesRoute(container: AppContainer, navController: NavController) {
+private fun FavoritesRoute(
+    container: AppContainer,
+    navController: NavController,
+    settings: GazeSettings
+) {
     val viewModel: FavoritesViewModel = viewModel(factory = AppViewModelProvider.Factory)
     val comics by viewModel.comics.collectAsStateWithLifecycle()
     val sort by viewModel.sort.collectAsStateWithLifecycle()
+    val message by viewModel.message.collectAsStateWithLifecycle()
 
     FavoritesScreen(
         comics = comics,
+        // 排版跟随书架：两处「看你收藏的书」必须是同一张脸。
+        layout = settings.libraryLayout,
         sort = sort,
         onSortChange = viewModel::setSort,
+        message = message,
+        onUndo = viewModel::undoRemoveFavorite,
+        onConsumeMessage = viewModel::consumeMessage,
         onBack = { navController.popBackStack() },
         onOpenComic = { navController.navigate(Routes.reader(it)) },
         onOpenDetail = { navController.navigate(Routes.detail(it)) },
@@ -817,6 +831,7 @@ private fun TagDetailRoute(
     val viewModel: TagDetailViewModel = viewModel(factory = AppViewModelProvider.Factory)
     val tag by viewModel.tag.collectAsStateWithLifecycle()
     val comics by viewModel.comics.collectAsStateWithLifecycle()
+    val message by viewModel.message.collectAsStateWithLifecycle()
     var sort by remember { mutableStateOf(SortOrder.ADDED_DESC) }
 
     TagDetailScreen(
@@ -828,9 +843,12 @@ private fun TagDetailRoute(
             sort = it
             viewModel.setSort(it)
         },
+        message = message,
+        onUndo = viewModel::undoRemove,
+        onConsumeMessage = viewModel::consumeMessage,
         onBack = { navController.popBackStack() },
         onOpenComic = { navController.navigate(Routes.reader(it)) },
-        onRemoveFromTag = { viewModel.removeTagFrom(listOf(it)) }
+        onRemoveFromTag = { viewModel.removeTagFrom(it) }
     )
 }
 
@@ -864,8 +882,9 @@ private fun DetailRoute(container: AppContainer, navController: NavController) {
         onBack = { navController.popBackStack() },
         onRead = { comic?.let { navController.navigate(Routes.reader(it.id)) } },
         onToggleFavorite = viewModel::toggleFavorite,
-        onSetTags = viewModel::setTags,
-        onCreateTag = viewModel::createAndAttach,
+        onAttachTag = viewModel::attachTag,
+        onDetachTag = viewModel::detachTag,
+        onCreateTag = viewModel::createTag,
         onRename = viewModel::rename,
         onSetMetadata = viewModel::setMetadata,
         // 移除后**不立刻返回**：留 5 秒撤销窗口，倒计时结束由 DetailScreen 自己回退
