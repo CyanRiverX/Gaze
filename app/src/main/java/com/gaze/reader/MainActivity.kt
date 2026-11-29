@@ -3,6 +3,7 @@ package com.gaze.reader
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,6 +17,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.gaze.reader.core.ThemeMode
+import com.gaze.reader.core.VolumeKeyBridge
 import com.gaze.reader.data.prefs.GazeSettings
 import com.gaze.reader.ui.GazeRoot
 import com.gaze.reader.ui.theme.GazeTheme
@@ -107,6 +109,21 @@ class MainActivity : ComponentActivity() {
             takeReadPermission(intent, uri)
             incomingFile.value = uri
         }
+    }
+
+    /**
+     * 音量键在 Activity 这一层截住，交给阅读页（见 [VolumeKeyBridge]）。
+     *
+     * 放在这里而不是 Compose 的 `onPreviewKeyEvent` 上，是因为那条路要求视图持有焦点：
+     * 阅读页控制栏一浮现，里面的滑块、按钮就会把焦点抢走，音量键翻页当场失灵，
+     * 而且因为只在「音量键翻页」开关变化时才补一次焦点，它不会自己恢复。
+     *
+     * 没有阅读页在用时桥里没有处理者，[VolumeKeyBridge.handle] 返回 false，
+     * 事件照常往下传 —— 书架、设置页里按音量键仍然是调音量。
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (VolumeKeyBridge.handle(event)) return true
+        return super.dispatchKeyEvent(event)
     }
 
     /**

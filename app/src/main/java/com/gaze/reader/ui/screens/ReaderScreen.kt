@@ -14,7 +14,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -80,19 +79,12 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -109,6 +101,7 @@ import com.gaze.reader.core.ReadMode
 import com.gaze.reader.core.ReaderBackground
 import com.gaze.reader.core.RenderMode
 import com.gaze.reader.core.ScreenOrientation
+import com.gaze.reader.core.VolumeKeyBridge
 import com.gaze.reader.image.PageDecoder
 import com.gaze.reader.image.PageSize
 import com.gaze.reader.ui.components.GazeIcons
@@ -265,7 +258,6 @@ fun ReaderScreen(
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val colors = readerColorsFor(state.background.argb)
-    val focusRequester = remember { FocusRequester() }
 
     // 音量键翻页走**事件**而不是直接改 state。
     //
@@ -383,9 +375,35 @@ fun ReaderScreen(
         window.attributes = attrs
     }
 
-    // 音量键翻页需要视图拿到焦点
-    LaunchedEffect(state.volumeKeyPaging) {
-        if (state.volumeKeyPaging) runCatching { focusRequester.requestFocus() }
+    // 音量键翻页：注册到 Activity 级的 [VolumeKeyBridge]，不再靠 Compose 焦点。
+    //
+    // 以前是让根 Box 拿焦点、在 onPreviewKeyEvent 里接键。那条路有个必踩的坑：
+    // 控制栏一浮现，里面的滑块与按钮就会把焦点抢走，根 Box 收不到按键，
+    // 音量键转而去调音量 —— 而且只在「音量键翻页」开关变化时补一次焦点，
+    // 所以点一下屏幕之后就再也翻不动了（单页/双页/纵向全部复现）。
+    // 挪到 Activity 的 dispatchKeyEvent 之后与焦点彻底无关。
+    //
+    // 用 rememberUpdatedState 读最新的 state 与 pageJump：处理者只在进出阅读页时
+    // 装卸一次，若直接把 state 闭包进去，装上的那一份会一直是初始值，翻页永远停在原地。
+    val liveState by rememberUpdatedState(state)
+    val liveJump by rememberUpdatedState(pageJump)
+    DisposableEffect(Unit) {
+        val handler: (Int) -> Unit = { direction ->
+            val current = liveState
+            if (current.volumeKeyPaging) {
+                if (direction == VolumeKeyBridge.NEXT) {
+                    if (current.pagerIndex < current.pagerCount - 1) {
+                        jumpScope.launch { liveJump.emit(nextPageTarget(current)) }
+                    }
+                } else {
+                    if (current.pagerIndex > 0) {
+                        jumpScope.launch { liveJump.emit(previousPageTarget(current)) }
+                    }
+                }
+            }
+        }
+        VolumeKeyBridge.install(handler)
+        onDispose { VolumeKeyBridge.uninstall(handler) }
     }
 
     CompositionLocalProvider(LocalReaderColors provides colors) {
@@ -393,27 +411,6 @@ fun ReaderScreen(
             Modifier
                 .fillMaxSize()
                 .background(colors.background)
-                .focusRequester(focusRequester)
-                .focusable()
-                .onPreviewKeyEvent { event ->
-                    if (!state.volumeKeyPaging) return@onPreviewKeyEvent false
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (event.key) {
-                        Key.VolumeDown -> {
-                            if (state.pagerIndex < state.pagerCount - 1) {
-                                jumpScope.launch { pageJump.emit(nextPageTarget(state)) }
-                            }
-                            true
-                        }
-                        Key.VolumeUp -> {
-                            if (state.pagerIndex > 0) {
-                                jumpScope.launch { pageJump.emit(previousPageTarget(state)) }
-                            }
-                            true
-                        }
-                        else -> false
-                    }
-                }
         ) {
             when {
                 state.loading -> LoadingIndicator()
