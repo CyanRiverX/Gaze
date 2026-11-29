@@ -126,23 +126,26 @@ fun GazeTagPicker(
                 }
                 Spacer(Modifier.height(10.dp))
 
-                // 分栏说明。用户看到「移除」里空空如也时，得知道这是**对的**，
-                // 而不是列表加载失败 —— 一个空列表最容易被误解成 bug。
-                Text(
-                    text = when {
-                        candidates.isNotEmpty() -> when (mode) {
-                            TagPickMode.ADD -> "这些标签还没有全部挂上"
-                            TagPickMode.REMOVE -> "这些标签每本都有"
-                        }
+                // 分栏说明只在两种情形下有用：列表空空如也时得告诉用户这是**对的**，
+                // 不是加载失败；以及列表非空但还值得补一句的时候。
+                // 其余情形一律不写 —— 胶囊本身已经说明在管哪一栏，
+                // 再多一句解释只是噪音（用户原话：删掉那些字样）。
+                val hint = when {
+                    candidates.isNotEmpty() ->
+                        if (mode == TagPickMode.REMOVE) "这些标签每本都有" else null
 
-                        allTags.isEmpty() -> "还没有标签，在下面输入一个名字就能新建"
-                        mode == TagPickMode.ADD -> "所有标签都已经挂上了"
-                        else -> "这些漫画没有共同的标签"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = gazeColors.inkFaint
-                )
-                Spacer(Modifier.height(8.dp))
+                    allTags.isEmpty() -> "还没有标签，在下面输入一个名字就能新建"
+                    mode == TagPickMode.ADD -> "所有标签都已经挂上了"
+                    else -> null
+                }
+                if (hint != null) {
+                    Text(
+                        text = hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = gazeColors.inkFaint
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
 
                 if (candidates.isNotEmpty()) {
                     Column(

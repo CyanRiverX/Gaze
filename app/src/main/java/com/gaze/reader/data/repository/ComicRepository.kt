@@ -283,48 +283,83 @@ class ComicRepository(
      * 幂等：占位记录已经被合并过时，[comicDao.getById] 会直接返回 null。
      */
     suspend fun absorbMissing(presentId: Long, shellId: Long) {
-        val present = comicDao.getById(presentId) ?: return
         val shell = comicDao.getById(shellId) ?: return
-        if (present.id == shell.id || !shell.missing) return
+        if (!shell.missing) return
+        absorbTwin(presentId, shellId)
+    }
 
-        // 进度取「读得更晚的那一次」—— 在库那条也可能已经被用户翻过几页
-        val shellIsNewer = shell.lastReadTime >= present.lastReadTime
-        comicDao.upsert(
-            present.copy(
-                favorite = present.favorite || shell.favorite,
-                progress = if (shellIsNewer) shell.progress else present.progress,
-                currentPage = if (shellIsNewer) shell.currentPage else present.currentPage,
-                lastReadTime = maxOf(present.lastReadTime, shell.lastReadTime),
-                // 阅读偏好 / 扩展元数据：在库那条为空就用占位记录里的
-                readMode = present.readMode ?: shell.readMode,
-                readDirection = present.readDirection ?: shell.readDirection,
-                fitMode = present.fitMode ?: shell.fitMode,
-                zoom = present.zoom ?: shell.zoom,
-                series = present.series ?: shell.series,
-                volume = present.volume ?: shell.volume,
-                note = present.note ?: shell.note,
-                rating = present.rating ?: shell.rating,
-                // 「用户手动改过」这个事实要合并，不能因为换了条记录就丢掉
-                manualTitle = present.manualTitle || shell.manualTitle,
-                manualAuthor = present.manualAuthor || shell.manualAuthor,
-                addedTime = minOf(present.addedTime, shell.addedTime)
-            )
+    /**
+     * 把 [dropId] 并进 [keepId]，然后删掉 [dropId]。
+     *
+     * 字段与 [dropId] 取并集：收藏取或、进度取读得更晚的一次、阅读偏好与扩展
+     * 元数据以 keep 的非空值优先、「手动改过」的事实取或、`addedTime` 取更早的。
+     *
+     * 有两处不能盲从 keep：
+     * - `folderUri` / `relDir` 取**有值的那条**。它们只是分组信息，与「文件在哪」
+     *   无关；「打开方式」导入的记录这两列是 null，盲从 keep 会把一条本来归在
+     *   文件夹里的漫画挤到「未归类」去。
+     * - `uri` 取**扫描产出的那条**（判据：drop 在库且有授权根）。keep 可能是
+     *   「打开方式」给的裸 document uri，而扫描认的是 tree 化的写法；留着裸 uri
+     *   的话，下一次扫描既 `findByUri` 命不中、又不在 `presentUris` 里，
+     *   会被当成「文件没了」标成失效。代价是这一条要等 [comicDao.deleteById]
+     *   之后才能写 —— uri 有唯一索引，先写会撞上还没删掉的 drop。
+     *
+     * 两个调用方：占位记录合并（[absorbMissing]）、同文件两条在库记录的合并
+     * （[com.gaze.reader.scan.LibraryScanner] 的 `mergePresentTwins`）。
+     */
+    suspend fun absorbTwin(keepId: Long, dropId: Long) {
+        val keep = comicDao.getById(keepId) ?: return
+        val drop = comicDao.getById(dropId) ?: return
+        if (keep.id == drop.id) return
+
+        // 扫描产出的记录才带着授权根，也只有它的 uri 写法能被下次扫描认出来
+        val dropIsScanned = !drop.missing && drop.folderUri != null
+        val adoptUri = if (!keep.missing && keep.folderUri == null && dropIsScanned) drop.uri else null
+
+        // 进度取「读得更晚的那一次」—— 两条记录都可能被用户翻过几页
+        val dropIsNewer = drop.lastReadTime >= keep.lastReadTime
+        val merged = keep.copy(
+            // 并进来之后这条一定是「文件在」的
+            missing = false,
+            favorite = keep.favorite || drop.favorite,
+            progress = if (dropIsNewer) drop.progress else keep.progress,
+            currentPage = if (dropIsNewer) drop.currentPage else keep.currentPage,
+            lastReadTime = maxOf(keep.lastReadTime, drop.lastReadTime),
+            // 分组信息与阅读位置无关，谁有值用谁的
+            folderUri = keep.folderUri ?: drop.folderUri,
+            relDir = keep.relDir ?: drop.relDir,
+            // 阅读偏好 / 扩展元数据：keep 为空就用 drop 的
+            readMode = keep.readMode ?: drop.readMode,
+            readDirection = keep.readDirection ?: drop.readDirection,
+            fitMode = keep.fitMode ?: drop.fitMode,
+            zoom = keep.zoom ?: drop.zoom,
+            series = keep.series ?: drop.series,
+            volume = keep.volume ?: drop.volume,
+            note = keep.note ?: drop.note,
+            rating = keep.rating ?: drop.rating,
+            // 「用户手动改过」这个事实要合并，不能因为换了条记录就丢掉
+            manualTitle = keep.manualTitle || drop.manualTitle,
+            manualAuthor = keep.manualAuthor || drop.manualAuthor,
+            addedTime = minOf(keep.addedTime, drop.addedTime)
         )
 
         // 标签关系搬过去。attachAll 是 INSERT OR IGNORE，重复的自动跳过 ——
-        // 在库那条本来就挂着同一个标签时也不会冲突。
-        val relations = tagDao.relationsOf(listOf(shell.id))
+        // keep 本来就挂着同一个标签时也不会冲突。
+        val relations = tagDao.relationsOf(listOf(drop.id))
         if (relations.isNotEmpty()) {
-            tagDao.attachAll(relations.map { ComicTagEntity(presentId, it.tagId, it.createdAt) })
+            tagDao.attachAll(relations.map { ComicTagEntity(keepId, it.tagId, it.createdAt) })
         }
-        tagDao.detachAllFromComics(listOf(shell.id))
+        tagDao.detachAllFromComics(listOf(drop.id))
 
         // 阅读会话与「拿这本当文件夹封面」的指定都得跟着走，
         // 否则「合并重复」会顺手把用户的阅读统计和封面设置删掉
-        statsDao.reassignComic(shell.id, presentId)
-        shelfCoverDao.reassignComic(shell.id, presentId)
+        statsDao.reassignComic(drop.id, keepId)
+        shelfCoverDao.reassignComic(drop.id, keepId)
 
-        comicDao.deleteById(shell.id)
+        comicDao.deleteById(drop.id)
+
+        // 留着裸 document uri 的写法，下次扫描就认不出这条了 —— 借扫描那条的写法
+        comicDao.upsert(if (adoptUri != null) merged.copy(uri = adoptUri) else merged)
     }
 
     suspend fun setFingerprint(id: Long, fingerprint: String, sampleHash: String) =
@@ -339,6 +374,14 @@ class ComicRepository(
     suspend fun refreshParsedTitle(id: Long, title: String) = comicDao.refreshParsedTitle(id, title)
 
     suspend fun findByUri(uri: String): ComicEntity? = comicDao.findByUri(uri)
+
+    /**
+     * 这本漫画挂着几个标签。
+     *
+     * 只服务「合并同一文件的重复记录」：两条记录里**标签多的那条**才是历史数据
+     * 真正待着的地方，合并时要留它。
+     */
+    suspend fun relationCountOf(comicId: Long): Int = tagDao.relationsOf(listOf(comicId)).size
     suspend fun findByFingerprint(fingerprint: String): ComicEntity? =
         comicDao.findByFingerprint(fingerprint).singleOrNull()
 

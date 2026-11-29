@@ -972,37 +972,39 @@ fun FavoritesScreen(
         }
         Hairline()
 
-        if (comics.isEmpty()) {
-            EmptyState(
-                title = "还没有收藏",
-                message = "在书架里长按选中漫画，然后点「收藏」\n收藏是一组跨文件夹、跨标签的漫画"
-            )
-            return@Column
-        }
-
+        // 空态也不能把撤销条挡掉：取消收藏的最后一本之后，列表明明空了，
+        // 但「刚才那次操作」还在撤销窗口里，得让用户看得见、点得着。
+        // 所以空态只占内容区，撤销条永远在它外面。
         Box(Modifier.weight(1f)) {
-            ComicCollection(
-                comics = comics,
-                layout = layout,
-                selected = selection,
-                selectionMode = selectionMode,
-                gridState = gridState,
-                listState = listState,
-                onOpen = onOpenComic,
-                onToggleSelect = { selection = selection.toggle(it) },
-                // 卡片上的小按钮只发起请求，真正落库要过确认框。
-                onRemoveFromTag = { id -> pendingRemove = listOf(id) },
-                removeLabel = "取消收藏"
-            )
-            // 两种滚动容器的状态类型不同，重载必须显式分开写 ——
-            // `if (...) gridState else listState` 的公共类型是 Any，选不到重载。
-            val topButtonModifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = if (message.text != null) 88.dp else 20.dp)
-            if (layout.isGrid) {
-                BackToTopButton(state = gridState, modifier = topButtonModifier)
+            if (comics.isEmpty()) {
+                EmptyState(
+                    title = "还没有收藏",
+                    message = "在书架里长按选中漫画，然后点「收藏」\n收藏是一组跨文件夹、跨标签的漫画"
+                )
             } else {
-                BackToTopButton(state = listState, modifier = topButtonModifier)
+                ComicCollection(
+                    comics = comics,
+                    layout = layout,
+                    selected = selection,
+                    selectionMode = selectionMode,
+                    gridState = gridState,
+                    listState = listState,
+                    onOpen = onOpenComic,
+                    onToggleSelect = { selection = selection.toggle(it) },
+                    // 卡片上的小按钮只发起请求，真正落库要过确认框。
+                    onRemoveFromTag = { id -> pendingRemove = listOf(id) },
+                    removeLabel = "取消收藏"
+                )
+                // 两种滚动容器的状态类型不同，重载必须显式分开写 ——
+                // `if (...) gridState else listState` 的公共类型是 Any，选不到重载。
+                val topButtonModifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = if (message.text != null) 88.dp else 20.dp)
+                if (layout.isGrid) {
+                    BackToTopButton(state = gridState, modifier = topButtonModifier)
+                } else {
+                    BackToTopButton(state = listState, modifier = topButtonModifier)
+                }
             }
 
             if (selectionMode) {
@@ -1156,13 +1158,15 @@ fun TagDetailScreen(
         }
         Hairline()
 
-        if (comics.isEmpty()) {
-            EmptyState(
-                title = "这个标签下还没有漫画",
-                message = "在书架里长按选中漫画，然后用「加标签」把它们归到这里"
-            )
-        } else {
-            Box(Modifier.weight(1f)) {
+        // 与收藏页同一个坑：把最后一本移出标签后 comics 变空，
+        // 撤销条若挂在 else 分支里就跟着消失，用户再没机会反悔。空态只占内容区。
+        Box(Modifier.weight(1f)) {
+            if (comics.isEmpty()) {
+                EmptyState(
+                    title = "这个标签下还没有漫画",
+                    message = "在书架里长按选中漫画，然后用「加标签」把它们归到这里"
+                )
+            } else {
                 // 与书架共用同一套渲染：排版跟着书架的设置走，
                 // 卡片样式也只有一份，改一处两边同时生效。
                 ComicCollection(
@@ -1185,32 +1189,32 @@ fun TagDetailScreen(
                 } else {
                     BackToTopButton(state = listState, modifier = topButtonModifier)
                 }
+            }
 
-                if (selectionMode) {
-                    CollectionBatchBar(
-                        count = selection.size,
-                        actionLabel = "移除此标签",
-                        onClear = { selection = emptySet() },
-                        onSelectAll = { selection = comics.mapTo(HashSet()) { it.id } },
-                        onAction = { pendingRemove = selection.toList() },
-                        modifier = Modifier.align(Alignment.BottomCenter)
-                    )
-                }
+            if (selectionMode) {
+                CollectionBatchBar(
+                    count = selection.size,
+                    actionLabel = "移除此标签",
+                    onClear = { selection = emptySet() },
+                    onSelectAll = { selection = comics.mapTo(HashSet()) { it.id } },
+                    onAction = { pendingRemove = selection.toList() },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
 
-                if (message.text != null) {
-                    BottomNotice(
-                        text = message.text,
-                        onDismiss = {
-                            onConsumeMessage()
-                            selection = emptySet()
-                        },
-                        actionLabel = if (message.canUndo) "撤销" else null,
-                        onAction = if (message.canUndo) onUndo else null,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .then(if (selectionMode) Modifier.padding(bottom = 78.dp) else Modifier)
-                    )
-                }
+            if (message.text != null) {
+                BottomNotice(
+                    text = message.text,
+                    onDismiss = {
+                        onConsumeMessage()
+                        selection = emptySet()
+                    },
+                    actionLabel = if (message.canUndo) "撤销" else null,
+                    onAction = if (message.canUndo) onUndo else null,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .then(if (selectionMode) Modifier.padding(bottom = 78.dp) else Modifier)
+                )
             }
         }
     }

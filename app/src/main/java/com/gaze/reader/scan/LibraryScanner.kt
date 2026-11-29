@@ -156,14 +156,21 @@ class LibraryScanner(
             relDir = null
         )
 
-        val existing = comics.findByUri(uri.toString())
+        // 同一个文档可能已经以另一种 uri 写法在库里了（扫描给的是 tree 化的 uri）。
+        // 只按字符串查会把它们当成两个文件，于是「打开方式」再导入一次就多一条 ——
+        // 标签留在旧的那条上，用户看到的就是详情页标签是空的。
+        val existing = comics.findByUri(uri.toString()) ?: findBySameDocument(uri.toString())
         if (existing != null) {
             refresh(existing, file, rules)
         } else if (!insertNew(file, rules)) {
             return@withContext null
         }
-        comics.findByUri(uri.toString())?.id
+        (comics.findByUri(uri.toString()) ?: findBySameDocument(uri.toString()))?.id
     }
+
+    /** 按 documentId 在库里找同一条文件（忽略 tree/ 前缀这类写法差异）。 */
+    private suspend fun findBySameDocument(uriString: String): ComicEntity? =
+        comics.getAllPresent().firstOrNull { sameDocument(it.uri, uriString) }
 
     /**
      * 取文件名，尽量拿到真的，拿不到再用 uri 末段解出来的名字。
@@ -275,10 +282,14 @@ class LibraryScanner(
 
         // ---------------------------------------------------- 阶段二点五：合并重复
         //
-        // 「先恢复备份、后授权扫描」在旧版本下会给同一个文件留下两条记录：
-        // 一条带着标签与阅读进度的失效记录（备份恢复出来的），一条扫描新建的
-        // 在库记录。这里把它们并回去，历史数据才不会一直挂在看不见的空壳上。
-        val merged = mergeMissingTwins()
+        // 有两种重复，都得并：
+        // ①「先恢复备份、后授权扫描」在旧版本下会给同一个文件留下一条失效记录
+        //   （备份恢复出来的）和一条扫描新建的在库记录；
+        // ②「打开方式」导入过一次、之后又授权扫描，同一份文件留下两条都在库的记录
+        //   （两种 uri 写法撞不上 findByUri，1.7.6 及以前的 tryRelink 也不认）。
+        // 第 ② 种正是「同一个文件在书架里显示成好几本、有的详情页有标签有的没有」
+        // 的成因，用户真机上撞到过。
+        val merged = mergeMissingTwins() + mergePresentTwins()
 
         // ---------------------------------------------------- 阶段三：标记失效
         emit(
@@ -380,7 +391,18 @@ class LibraryScanner(
             ?: comics.findLegacyCandidate(file.size, realPages.coerceAtLeast(0))
             ?: return false
 
-        if (!candidate.missing && !isStale(candidate.uri)) return false
+        if (!candidate.missing && !isStale(candidate.uri)) {
+            // 候选记录还能打开，一般是「同一个文件用户确实存了两份」，不能动它。
+            //
+            // 但有一个例外必须放行：**同一个文档、两种 uri 写法**。
+            // 「打开方式」导入时拿到的是 OpenDocument 给的裸露 document uri
+            // （`…/document/primary%3ADocuments%2Fx.cbz`），正式扫描拿到的是
+            // tree 化的 uri（`…/tree/primary%3ADocuments/document/primary%3ADocuments%2Fx.cbz`）。
+            // 两者字符串不等，`findByUri` 认不出是同一条，于是扫描会再建一条记录 ——
+            // 标签留在旧的、书架显示两条、从新的那条进详情标签是空的。
+            // 判断依据只能是 documentId（同一个 provider 下它是文件的唯一标识）。
+            if (!sameDocument(candidate.uri, file.uri.toString())) return false
+        }
 
         val parsed = FileNameParser.parse(file.name, rules)
         val format = ArchiveFormat.of(file.name)
@@ -469,6 +491,71 @@ class LibraryScanner(
                 ?: continue
             comics.absorbMissing(target.id, shell.id)
             merged++
+        }
+        return merged
+    }
+
+    /**
+     * 两个 uri 是否指向同一个文档。
+     *
+     * 同一个 provider 下 `documentId` 才是文件的唯一标识；`tree/…` 前缀、
+     * 编码差异都只是「怎么问到它」的区别。实测同一条记录会有两种写法：
+     * 「打开方式」给的是裸露 document uri，扫描给的是 tree 化的 document uri。
+     * 不同 provider（本地 vs 网盘）的 documentId 可能撞车，所以 authority 也要比。
+     */
+    private fun sameDocument(a: String, b: String): Boolean {
+        val ua = runCatching { Uri.parse(a) }.getOrNull() ?: return false
+        val ub = runCatching { Uri.parse(b) }.getOrNull() ?: return false
+        if (ua.scheme != ContentResolver.SCHEME_CONTENT) return false
+        if (ub.scheme != ContentResolver.SCHEME_CONTENT) return false
+        if (ua.authority != ub.authority) return false
+        val idA = runCatching { DocumentsContract.getDocumentId(ua) }.getOrNull() ?: return false
+        val idB = runCatching { DocumentsContract.getDocumentId(ub) }.getOrNull() ?: return false
+        return idA == idB
+    }
+
+    /**
+     * 合并「同一个文件的多条在库记录」。
+     *
+     * 这是一条**修数据**的阶段，不是新功能：1.7.6 及以前，同一个文件被
+     * 「打开方式」导入过一次之后，再授权扫描会再建一条 —— 两条都 `missing = 0`，
+     * 书架里显示成两本，标签只挂在其中一条上。用户看到的就是「有的详情页有标签、
+     * 有的没有」。前面 [tryRelink] 的 `sameDocument` 修的是**以后不再产生**，
+     * 这里把**已经产生的**并回去。
+     *
+     * 保留哪一条：挂着标签最多的一条（历史数据都在它身上），其次更早入库的
+     * （`addedTime` 更小），再次 id 更小的。其余并进去再删掉。
+     */
+    private suspend fun mergePresentTwins(): Int {
+        val present = comics.getAllPresent()
+        if (present.size < 2) return 0
+
+        // 按 sampleHash 分组；没有 sampleHash 的老记录（1.7.3 之前）退到「名字 + 大小」，
+        // 这个组合在同一份文件被导入两次时也是稳定的。
+        val groups = LinkedHashMap<String, MutableList<ComicEntity>>()
+        for (comic in present) {
+            val key = comic.sampleHash?.let { "h:$it" }
+                ?: "n:${comic.fileName}|${comic.size}"
+            groups.getOrPut(key) { mutableListOf() }.add(comic)
+        }
+
+        var merged = 0
+        for ((_, twins) in groups) {
+            if (twins.size < 2) continue
+
+            val relationCounts = twins.associate { it.id to comics.relationCountOf(it.id) }
+            val keep = twins.sortedWith(
+                compareByDescending<ComicEntity> { relationCounts[it.id] ?: 0 }
+                    .thenBy { it.addedTime }
+                    .thenBy { it.id }
+            ).first()
+
+            for (drop in twins) {
+                if (drop.id == keep.id) continue
+                currentCoroutineContext().ensureActive()
+                comics.absorbTwin(keep.id, drop.id)
+                merged++
+            }
         }
         return merged
     }

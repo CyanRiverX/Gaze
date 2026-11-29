@@ -147,8 +147,26 @@ fun DetailScreen(
     }
 
     if (comic == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("找不到这本漫画", color = colors.inkFaint)
+        // 移除之后 comic 会立刻变成 null：observeById 只认 missing = 0 的行，
+        // 而「从书架移除」正是把整行删掉。以前这里是一句「找不到这本漫画」直接
+        // return，于是下面那条撤销条永远渲染不到 —— 用户点了移除，界面直接把
+        // 撤销的机会吞了。移除之后要显示的其实是「已经移除了，还能反悔」，
+        // 不是「这本书不见了」。
+        Box(Modifier.fillMaxSize()) {
+            Text(
+                text = if (removed) "已从书架移除" else "找不到这本漫画",
+                color = colors.inkFaint,
+                modifier = Modifier.align(Alignment.Center)
+            )
+            if (removed) {
+                BottomNotice(
+                    text = "已从书架移除，原文件未删除",
+                    onDismiss = {},
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    actionLabel = "撤销",
+                    onAction = onUndoRemove
+                )
+            }
         }
         return
     }
