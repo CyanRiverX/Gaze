@@ -42,6 +42,16 @@ class MainActivity : ComponentActivity() {
 
         val container = (application as GazeApp).container
 
+        // 「按子文件夹分类」在 1.7.6 改成默认开。老用户升级上来时，如果他们从没动过
+        // 这个开关，DataStore 里就没有这个键，会跟着新默认值一起变成「开」——
+        // 界面观感突变。这里在打开数据库之前就拿到「是不是老用户」的答案
+        // （容器构造时已经取过），有则显式写 false，把变化降到零。
+        lifecycleScope.launch {
+            runCatching {
+                container.settingsRepository.migrateSubfolderDefault(container.installedBefore)
+            }
+        }
+
         // 自动备份的检查点：只在**打开应用**时看一眼是否到点。
         //
         // 刻意不做后台常驻 / WorkManager —— 那需要额外的后台权限与电量预算，

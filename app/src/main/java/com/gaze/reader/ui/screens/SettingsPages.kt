@@ -1366,6 +1366,13 @@ fun AboutSettingsScreen(onOpenChangelog: () -> Unit, onBack: () -> Unit) {
                 onClick = { context.openUrl(PROJECT_URL) }
             )
             Hairline(Modifier.padding(start = SettingsRowInset))
+            // 指向 issues 列表而不是 /issues/new：先让人看看有没有人提过同样的问题，
+            // 比直接开一张新单好。同样只是把地址交给浏览器，App 自己不联网。
+            ActionRow(
+                label = "反馈问题",
+                onClick = { context.openUrl("$PROJECT_URL/issues") }
+            )
+            Hairline(Modifier.padding(start = SettingsRowInset))
             ActionRow(
                 label = "更新日志",
                 onClick = onOpenChangelog
@@ -1475,6 +1482,13 @@ private data class ReleaseNote(val version: String, val items: List<String>)
  * 「采样率不低于显示尺寸」）对用户没有意义，完整说明留在 GitHub Release 正文。
  */
 private val CHANGELOG = listOf(
+    ReleaseNote(
+        version = "1.7.7",
+        items = listOf(
+            "「关于」页新增「反馈问题」，可直接跳到项目的问题列表",
+            "「按子文件夹分类」改为默认开启，让文件夹视图一进来就是分层的"
+        )
+    ),
     ReleaseNote(
         version = "1.7.6",
         items = listOf(

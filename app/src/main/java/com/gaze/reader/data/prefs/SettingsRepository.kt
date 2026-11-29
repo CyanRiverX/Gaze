@@ -55,13 +55,15 @@ data class GazeSettings(
     /**
      * 文件夹视图是否按子文件夹分层。
      *
-     * 关（默认）时整个授权根是一组，与 1.7.3 完全一致；开时每个**含文件的**
+     * 关时整个授权根是一组，与 1.7.3 完全一致；开时每个**含文件的**
      * 子目录各自成组，组标题是相对根的路径（`漫画/黑白漫画`）。
      *
-     * 默认关是因为对「一堆文件 + 一层子目录」的库，分层反而更碎 ——
-     * 这个偏好因库而异，只能让用户自己选。
+     * **1.7.6 起默认开**。以前默认关是因为对「一堆文件 + 一层子目录」的库，
+     * 分层反而更碎；但真装上几百本之后，不分层根本找不着东西，所以反过来定。
+     * 老用户不受影响 —— 他们升级后会由 [SettingsRepository.migrateSubfolderDefault]
+     * 显式写入 `false`，保持原来的观感。
      */
-    val groupBySubfolder: Boolean = false,
+    val groupBySubfolder: Boolean = true,
     val libraryFilter: LibraryFilter = LibraryFilter.ALL,
     val autoScanOnLaunch: Boolean = true,
     val keepScreenOn: Boolean = true,
@@ -167,7 +169,7 @@ class SettingsRepository(private val context: Context) {
             libraryLayout = LibraryLayout.of(p[Keys.LIBRARY_LAYOUT]),
             libraryView = LibraryView.of(p[Keys.LIBRARY_VIEW]),
             sortOrder = SortOrder.of(p[Keys.SORT_ORDER]),
-            groupBySubfolder = p[Keys.GROUP_BY_SUBFOLDER] ?: false,
+            groupBySubfolder = p[Keys.GROUP_BY_SUBFOLDER] ?: true,
             libraryFilter = LibraryFilter.of(p[Keys.LIBRARY_FILTER]),
             autoScanOnLaunch = p[Keys.AUTO_SCAN] ?: true,
             keepScreenOn = p[Keys.KEEP_SCREEN_ON] ?: true,
@@ -215,6 +217,30 @@ class SettingsRepository(private val context: Context) {
     suspend fun setGroupBySubfolder(value: Boolean) {
         context.gazeDataStore.edit { it[Keys.GROUP_BY_SUBFOLDER] = value }
     }
+
+    /**
+     * 让「按子文件夹分类」的默认值只对新装用户生效。
+     *
+     * 这个偏好以前默认关，1.7.6 改成默认开。改默认值只影响**从没写过这个键**的人；
+     * 老用户里凡是从设置页动过这个开关的，值本来就在，不会被改。真正会被误伤的是
+     * 「装了 Gaze、但从没碰过这个开关」的老用户 —— 他们的 DataStore 里没有这个键，
+     * 升级后会突然被切成 true，书架观感突变。
+     *
+     * 判据是数据库文件在不在：`GazeDatabase.get()` 建库时才创建 `gaze.db`，
+     * 所以在它被打开**之前**看一眼 `getDatabasePath("gaze.db").exists()` 就能区分
+     * 「全新安装」与「老用户升级」。老用户一律显式写 false，把升级带来的变化降为零。
+     *
+     * 只在启动时调一次就够（写完键已存在，重复调用是安全的且不再改动）。
+     */
+    suspend fun migrateSubfolderDefault(installedBefore: Boolean) {
+        if (!installedBefore) return
+        context.gazeDataStore.edit { prefs ->
+            if (prefs[Keys.GROUP_BY_SUBFOLDER] == null) {
+                prefs[Keys.GROUP_BY_SUBFOLDER] = false
+            }
+        }
+    }
+
     suspend fun setLibraryFilter(value: LibraryFilter) = put(Keys.LIBRARY_FILTER, value.key)
     suspend fun setScreenOrientation(value: ScreenOrientation) = put(Keys.SCREEN_ORIENTATION, value.key)
 

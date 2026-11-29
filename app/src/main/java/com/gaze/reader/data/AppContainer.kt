@@ -36,6 +36,19 @@ class AppContainer(context: Context) {
     @Volatile
     var launchScanDone: Boolean = false
 
+    /**
+     * 容器构造时数据库文件是否已经存在 —— 也就是「这是不是一个老用户」。
+     *
+     * 必须**在 [database] 被打开之前**取值：`GazeDatabase.get()` 会建库，
+     * 建完文件就在了，之后再问永远是 true。整个应用只有 [GazeApp.onCreate]
+     * 构造这个容器，那时还没有任何代码碰过数据库，所以这里取到的是真实答案。
+     *
+     * 用途是让「按子文件夹分类默认开」只对新装用户生效（见
+     * [SettingsRepository.migrateSubfolderDefault]）。
+     */
+    val installedBefore: Boolean =
+        appContext.getDatabasePath("gaze.db").exists()
+
     val database: GazeDatabase by lazy { GazeDatabase.get(appContext) }
 
     val comicRepository: ComicRepository by lazy {
