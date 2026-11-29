@@ -400,14 +400,14 @@ fun ReaderScreen(
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (event.key) {
                         Key.VolumeDown -> {
-                            if (state.currentPage < state.pageCount - 1) {
-                                jumpScope.launch { pageJump.emit(state.currentPage + 1) }
+                            if (state.pagerIndex < state.pagerCount - 1) {
+                                jumpScope.launch { pageJump.emit(nextPageTarget(state)) }
                             }
                             true
                         }
                         Key.VolumeUp -> {
-                            if (state.currentPage > 0) {
-                                jumpScope.launch { pageJump.emit(state.currentPage - 1) }
+                            if (state.pagerIndex > 0) {
+                                jumpScope.launch { pageJump.emit(previousPageTarget(state)) }
                             }
                             true
                         }
