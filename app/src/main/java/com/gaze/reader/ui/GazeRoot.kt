@@ -521,16 +521,15 @@ private fun LibraryRoute(
     )
 
     if (tagPicker) {
+        // 只选了一本时谈「批量」很奇怪：用户看到的是「我在改这本的标签」。
+        // 同一套界面、同一个入口，标题跟着选中数量走。
         GazeTagPicker(
-            title = "批量标签",
+            title = if (state.selected.size == 1) "编辑标签" else "批量标签",
             allTags = allTags,
             attachedIds = attachedTags,
             onDismiss = { tagPicker = false },
-            onApply = { mode, ids ->
-                viewModel.applyTagsToSelection(
-                    addIds = if (mode == TagPickMode.ADD) ids else emptySet(),
-                    removeIds = if (mode == TagPickMode.REMOVE) ids else emptySet()
-                )
+            onApply = { added, removed ->
+                viewModel.applyTagsToSelection(addIds = added, removeIds = removed)
                 tagPicker = false
             },
             onCreate = { name, mode ->

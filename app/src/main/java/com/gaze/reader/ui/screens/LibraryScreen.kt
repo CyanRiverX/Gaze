@@ -880,11 +880,16 @@ private fun GridCard(
             }
         }
         Spacer(Modifier.height(7.dp))
+        // 两种网格都给两行。
+        //
+        // 三列排版的卡片更窄，正因为窄，一行能放下的字更少 —— 再砍成一行的话
+        // 「OVERLORD 不死者之王 第 01 卷」这种名字会直接变成「OVERLORD 不…」，
+        // 用户在一屏里根本分不清哪本是哪本。两行占的那点高度比认不出来强。
         Text(
             text = comic.title,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onBackground,
-            maxLines = if (compact) 1 else 2,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
         if (!compact && !comic.author.isNullOrBlank()) {

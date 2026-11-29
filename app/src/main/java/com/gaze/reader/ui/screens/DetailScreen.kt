@@ -383,22 +383,24 @@ fun DetailScreen(
     }
 
     if (showTagEditor) {
-        // 与书架批量标签共用同一个选择器：两栏分列表、点一下立即生效。
+        // 与书架批量标签共用同一个选择器（两栏分列表、勾着 = 挂着）。
         // 以前这里是自带的 TagPickerDialog（单列表 + 勾选 + 「保存」），
         // 那条路同时埋着「首帧空集把标签全删了」的雷 —— 见 DetailViewModel.attachTag。
+        //
+        // 提交仍然走逐条的 attach / detach，而不是整体替换：
+        // 选择器算出的是差集，只会碰用户真的动过的那几个标签。
         GazeTagPicker(
             title = "编辑标签",
             allTags = allTags,
             attachedIds = tags.map { it.id }.toSet(),
             onDismiss = { showTagEditor = false },
-            onApply = { _, _ -> },
+            onApply = { added, removed ->
+                added.forEach(onAttachTag)
+                removed.forEach(onDetachTag)
+                showTagEditor = false
+            },
             onCreate = { name, mode -> onCreateTag(name, mode == TagPickMode.ADD) },
-            onImmediate = { mode, tagId ->
-                when (mode) {
-                    TagPickMode.ADD -> onAttachTag(tagId)
-                    TagPickMode.REMOVE -> onDetachTag(tagId)
-                }
-            }
+            onCommitLabel = "完成"
         )
     }
 

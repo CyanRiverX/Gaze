@@ -631,7 +631,7 @@ private fun TagCard(
             //
             // 判定写在 **Final pass** 上：Main pass 之后所有手势该消费的都消费完了，
             // 在这里能一次性看清「这一串事件到底有没有被别人拿走」。
-            .pointerInput(Unit) {
+            .pointerInput(selectionMode) {
                 val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                 val slop = viewConfiguration.touchSlop
                 awaitEachGesture {
@@ -662,11 +662,18 @@ private fun TagCard(
                         }
                     }
                     pressed = false
-                    // 长按之后的那次抬手也要排除：容器在长按后消费了后续事件，
+                    // 长按之后的那次抬手要排除：容器在长按后消费了后续事件，
                     // 唯独 up 是它来不及消费的那一个，不按时长兜一道的话，
                     // 长按松手会顺带把标签详情打开。
+                    //
+                    // **但批量选择模式下不设这道闸**：那时容器根本没挂手势
+                    // （见上方 `if (selectionMode) Modifier else …`），长按没有任何别的含义。
+                    // 仍然卡 500ms 的后果是「想取消选中，按得慢了一点 → 什么都没发生，
+                    // 卡片还亮着」，用户会以为界面卡死、再点几下也进不去标签页。
                     val held = upTime?.minus(down.uptimeMillis)
-                    if (!cancelled && held != null && held < longPressTimeout) onClick()
+                    if (!cancelled && held != null && (selectionMode || held < longPressTimeout)) {
+                        onClick()
+                    }
                 }
             }
             .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 8.dp)
