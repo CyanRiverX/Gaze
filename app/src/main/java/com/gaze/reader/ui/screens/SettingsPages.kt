@@ -1353,7 +1353,7 @@ fun AboutSettingsScreen(onOpenChangelog: () -> Unit, onBack: () -> Unit) {
             StatRow(
                 label = "支持格式",
                 value = "压缩包 CBZ · CBR · CBT · CB7 · ZIP · RAR · TAR · 7Z\n" +
-                    "文档 PDF · EPUB",
+                    "文档 PDF · EPUB · MOBI",
                 stacked = true
             )
         }
@@ -1485,6 +1485,7 @@ private val CHANGELOG = listOf(
     ReleaseNote(
         version = "1.7.7",
         items = listOf(
+            "新增 MOBI 支持，小说与漫画型的 mobi 都能直接读",
             "「关于」页新增「反馈问题」，可直接跳到项目的问题列表",
             "「按子文件夹分类」改为默认开启，让文件夹视图一进来就是分层的"
         )

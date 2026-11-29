@@ -2,14 +2,9 @@ package com.gaze.reader.archive
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
-import android.text.Html
-import android.text.Layout
 import android.text.StaticLayout
-import android.text.TextPaint
 import android.util.LruCache
 import android.util.Xml
 import com.gaze.reader.image.PageDecoder
@@ -17,9 +12,6 @@ import com.gaze.reader.image.PageSize
 import org.xmlpull.v1.XmlPullParser
 import java.io.StringReader
 import java.util.Locale
-import kotlin.math.ceil
-import kotlin.math.max
-import kotlin.math.roundToInt
 
 /**
  * EPUB 的页面提供者。
@@ -75,17 +67,17 @@ class EpubPageProvider(context: Context, uri: Uri) : PageProvider {
 
     override val pageCount: Int get() = book.pages.size
 
-    /** 文字页的前景 / 背景（跟随阅读器背景）。 */
-    private var textForeground: Int = Color.BLACK
-    private var textBackground: Int = Color.WHITE
-
     /** 图片字节的小缓存 —— 与归档链路同口径，避免同一页反复解压。 */
     private val imageBytes = object : LruCache<Int, ByteArray>(8 * 1024 * 1024) {
         override fun sizeOf(key: Int, value: ByteArray): Int = value.size
     }
 
-    /** 排版结果缓存。一章一个 `StaticLayout`，只留最近几个。 */
-    private val layouts = object : LruCache<String, StaticLayout>(4) {}
+    /**
+     * 文字章节的排版与绘制。
+     *
+     * 排版逻辑与 MOBI 共用 [TextFlowRenderer] —— 两边都是「手里只有 HTML」。
+     */
+    private val text = TextFlowRenderer()
 
     init {
         opfPath = findOpfPath() ?: throw java.io.IOException("EPUB 缺少 OPF 清单")
@@ -176,25 +168,17 @@ class EpubPageProvider(context: Context, uri: Uri) : PageProvider {
         return BookIndex(pages, firstPage)
     }
 
-    /**
-     * 一章按固定页高能切成几页。
-     *
-     * 必须真排一次版才知道 —— 用字数估算在中文（等宽近似）上勉强能用，
-     * 遇到中英混排、标点、插图就完全不准，而**估少了会把章节尾巴弄丢**，
-     * 那比多等一会儿严重得多。排出来的 `StaticLayout` 会进 [layouts] 缓存，
-     * 真正翻到这章时不用再排一次。
-     */
+    /** 一章按固定页高能切成几页。排版逻辑见 [TextFlowRenderer.partsOf]。 */
     private fun partsOf(path: String): Int {
-        val layout = layoutFor(path) ?: return 0
-        if (layout.height <= 0) return 0
-        return max(1, ceil(layout.height.toDouble() / CONTENT_HEIGHT).toInt())
+        val html = zip.readText(path, 32L * 1024 * 1024) ?: return 0
+        return text.partsOf(path, html)
     }
 
     // ------------------------------------------------------------ 取页
 
     override fun sizeOf(index: Int): PageSize? = when (val ref = book.pages.getOrNull(index)) {
         is PageRef.Image -> imageSizeOf(index, ref.path)
-        is PageRef.Text -> TEXT_PAGE_SIZE
+        is PageRef.Text -> TextFlowRenderer.PAGE_SIZE
         null -> null
     }
 
@@ -209,14 +193,7 @@ class EpubPageProvider(context: Context, uri: Uri) : PageProvider {
                 val data = imageData(index, ref.path) ?: return null
                 PageDecoder.decode(data, reqWidth, reqHeight, fullResolution)
             }
-            is PageRef.Text -> {
-                val target = if (reqWidth > 0) {
-                    PageSize(reqWidth, max(1, (reqWidth * PAGE_RATIO).roundToInt()))
-                } else {
-                    TEXT_PAGE_SIZE
-                }
-                renderText(ref, Rect(0, 0, TEXT_PAGE_SIZE.width, TEXT_PAGE_SIZE.height), target)
-            }
+            is PageRef.Text -> renderText(ref, TextFlowRenderer.targetFor(reqWidth))
         }
     }
 
@@ -244,12 +221,9 @@ class EpubPageProvider(context: Context, uri: Uri) : PageProvider {
     }
 
     override fun setTextColors(background: Int, foreground: Int) {
-        if (background == textBackground && foreground == textForeground) return
-        textBackground = background
-        textForeground = foreground
         // 排版本身与颜色无关（只影响绘制时的 paint），但已排好的 layout 里
-        // 每个 span 的颜色是建 layout 时烘进去的 —— 换色必须重排。
-        layouts.evictAll()
+        // 每个 span 的颜色是建 layout 时烘进去的 —— 换色必须重排（Renderer 内部处理）。
+        text.setColors(background, foreground)
     }
 
     private fun imageData(index: Int, path: String): ByteArray? {
@@ -261,57 +235,14 @@ class EpubPageProvider(context: Context, uri: Uri) : PageProvider {
 
     // ------------------------------------------------------------ 文字渲染
 
-    private fun layoutFor(path: String): StaticLayout? {
-        layouts.get(path)?.let { return it }
-        val html = zip.readText(path, 32L * 1024 * 1024) ?: return null
-        val spanned = runCatching {
-            Html.fromHtml(stripNonContent(html), Html.FROM_HTML_MODE_COMPACT)
-        }.getOrNull() ?: return null
-
-        val paint = TextPaint().apply {
-            isAntiAlias = true
-            textSize = TEXT_SIZE
-            color = textForeground
-        }
-        val layout = runCatching {
-            StaticLayout.Builder
-                .obtain(spanned, 0, spanned.length, paint, TEXT_LAYOUT_WIDTH - 2 * TEXT_PADDING)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setLineSpacing(0f, TEXT_LINE_SPACING)
-                .setIncludePad(false)
-                .build()
-        }.getOrNull() ?: return null
-
-        layouts.put(path, layout)
-        return layout
+    private fun renderText(ref: PageRef.Text, target: PageSize): Bitmap? {
+        val html = zip.readText(ref.path, 32L * 1024 * 1024) ?: return null
+        return text.render(ref.path, html, ref.part, target)
     }
 
-    /**
-     * 把某一页（或页内一块）画出来。
-     *
-     * 关键在**不是把排好的位图缩放**，而是把矢量排版按目标比例重新绘制 ——
-     * 所以放大看文字是清晰的，和图片链路的「区域解码」是同一个精神。
-     */
     private fun renderText(ref: PageRef.Text, region: Rect, target: PageSize): Bitmap? {
-        val layout = layoutFor(ref.path) ?: return null
-        return try {
-            val bitmap = Bitmap.createBitmap(target.width, target.height, Bitmap.Config.ARGB_8888)
-            bitmap.eraseColor(textBackground)
-            val canvas = Canvas(bitmap)
-            val scale = target.width.toFloat() / region.width().toFloat()
-            canvas.scale(scale, scale)
-            // 页面坐标 -> 位图坐标：先抵消 region 原点，再摆到这一页的位置
-            canvas.translate(
-                (TEXT_PADDING - region.left).toFloat(),
-                (TEXT_PADDING - ref.part * CONTENT_HEIGHT - region.top).toFloat()
-            )
-            layout.draw(canvas)
-            bitmap
-        } catch (t: OutOfMemoryError) {
-            null
-        } catch (t: Throwable) {
-            null
-        }
+        val html = zip.readText(ref.path, 32L * 1024 * 1024) ?: return null
+        return text.renderRegion(ref.path, html, ref.part, region, target)
     }
 
     // ------------------------------------------------------------ 目录
@@ -405,7 +336,7 @@ class EpubPageProvider(context: Context, uri: Uri) : PageProvider {
     override fun close() {
         runCatching { zip.close() }
         imageBytes.evictAll()
-        layouts.evictAll()
+        text.clear()
     }
 
     // ------------------------------------------------------------ 内部类型
@@ -425,23 +356,6 @@ class EpubPageProvider(context: Context, uri: Uri) : PageProvider {
 }
 
 // ================================================================ 常量
-
-/** 文字页的排版宽度（px）。所有文字页的「原始尺寸」都按它算，比例才稳定。 */
-private const val TEXT_LAYOUT_WIDTH = 1000
-
-/** 页高 / 页宽。取 1:1.414（近似 A 系列的 √2），竖屏阅读时比例自然。 */
-private const val PAGE_RATIO = 1.414f
-
-private val TEXT_PAGE_SIZE = PageSize(TEXT_LAYOUT_WIDTH, (TEXT_LAYOUT_WIDTH * PAGE_RATIO).toInt())
-
-/** 文字四周的留白（排版坐标下）。 */
-private const val TEXT_PADDING = 56
-
-/** 每页正文高度（去掉上下留白）。 */
-private const val CONTENT_HEIGHT = (TEXT_LAYOUT_WIDTH * PAGE_RATIO).toInt() - 2 * TEXT_PADDING
-
-private const val TEXT_SIZE = 30f
-private const val TEXT_LINE_SPACING = 1.25f
 
 /** 一章里的纯文字超过这个字数，就按「文字章节」处理（哪怕它有插图）。 */
 private const val TEXT_THRESHOLD = 300

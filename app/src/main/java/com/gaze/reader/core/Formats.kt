@@ -5,8 +5,8 @@ import java.util.Locale
 /**
  * 可阅读的文件格式。
  *
- * 前四个是**归档容器**（按需取页的压缩包），后两个是**文档格式**：
- * PDF 交给系统的 `PdfRenderer`，EPUB 是「带清单的 ZIP」。
+ * 前四个是**归档容器**（按需取页的压缩包），后三个是**文档格式**：
+ * PDF 交给系统的 `PdfRenderer`，EPUB 是「带清单的 ZIP」，MOBI 是「带记录表的 HTML」。
  * 它们共用同一个枚举，是因为对上层来说它们回答的是同一个问题 ——
  * 「这本书有多少页、第 N 页怎么画出来」，而不是「里面是怎么装的」。
  */
@@ -17,6 +17,7 @@ enum class ArchiveFormat(val label: String, val extensions: List<String>) {
     TAR("TAR", listOf("tar", "cbt")),
     PDF("PDF", listOf("pdf")),
     EPUB("EPUB", listOf("epub")),
+    MOBI("MOBI", listOf("mobi", "prc")),
     UNKNOWN("?", emptyList());
 
     companion object {
@@ -28,7 +29,7 @@ enum class ArchiveFormat(val label: String, val extensions: List<String>) {
         /** 所有被支持的文件扩展名。 */
         val ALL_EXT: Set<String> =
             (ZIP.extensions + RAR.extensions + SEVEN_Z.extensions +
-                TAR.extensions + PDF.extensions + EPUB.extensions).toSet()
+                TAR.extensions + PDF.extensions + EPUB.extensions + MOBI.extensions).toSet()
 
         fun of(fileName: String): ArchiveFormat {
             val ext = fileExtension(fileName)

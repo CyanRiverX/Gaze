@@ -15,11 +15,12 @@ import java.nio.ByteBuffer
  * ## 判定顺序
  *
  * ```
- * 扩展名是 pdf / epub  ->  直接按它处理
- * 其余                ->  开一个通道做魔数探测
- *                         · 第一条条目叫 mimetype 且内容是 application/epub+zip  ->  EPUB
- *                         · 头 5 字节是 "%PDF-"                                        ->  PDF
- *                         · 否则交给 ArchiveFactory 认容器（ZIP / RAR / 7Z / TAR）
+ * 扩展名是 pdf / epub / mobi  ->  直接按它处理
+ * 其余                        ->  开一个通道做魔数探测
+ *                               · 第一条条目叫 mimetype 且内容是 application/epub+zip  ->  EPUB
+ *                               · 头 5 字节是 "%PDF-"                                        ->  PDF
+ *                               · 偏移 60 的 8 字节是 "BOOKMOBI" / "TEXtREAd"                  ->  MOBI
+ *                               · 否则交给 ArchiveFactory 认容器（ZIP / RAR / 7Z / TAR）
  * ```
  *
  * 为什么要多读这几十个字节：**EPUB 的底层就是 ZIP**。一个 `.cbz` 或 `.zip`
@@ -30,14 +31,16 @@ import java.nio.ByteBuffer
  * ## 明确不做的
  *
  * 加密 PDF（`PdfRenderer` 直接抛异常，按「无法读取」提示）、
- * 分卷 CBR / 分卷 ZIP（见 [RarArchiveReader] 的说明）、DRM 保护的 EPUB。
+ * 分卷 CBR / 分卷 ZIP（见 [RarArchiveReader] 的说明）、DRM 保护的 EPUB、
+ * 带 DRM 或 Huffman 压缩的 MOBI / AZW3（KF8 是另一套排版模型）。
  */
 object PageProviderFactory {
 
     fun open(context: Context, uri: Uri, format: ArchiveFormat): PageProvider {
-        // 后缀能确定就直接走 —— 这两种格式各有自己的实现，没有容器要猜
+        // 后缀能确定就直接走 —— 这几种格式各有自己的实现，没有容器要猜
         if (format == ArchiveFormat.PDF) return PdfPageProvider(context, uri)
         if (format == ArchiveFormat.EPUB) return EpubPageProvider(context, uri)
+        if (format == ArchiveFormat.MOBI) return MobiPageProvider(context, uri)
 
         val source = UriChannel.openOrThrow(context, uri)
         var handedOver = false
@@ -55,6 +58,11 @@ object PageProviderFactory {
                     source.close()
                     return PdfPageProvider(context, uri)
                 }
+                if (isMobi(source)) {
+                    handedOver = true
+                    source.close()
+                    return MobiPageProvider(context, uri)
+                }
                 ArchiveFactory.detect(source)
             } else {
                 format
@@ -66,7 +74,7 @@ object PageProviderFactory {
             return ArchivePageProvider(PageSource(reader, resolved, uri.toString()))
         } catch (t: Throwable) {
             if (t is IOException && format == ArchiveFormat.UNKNOWN) {
-                throw IOException("无法识别的文件格式：既不是压缩包，也不是 PDF / EPUB")
+                throw IOException("无法识别的文件格式：既不是压缩包，也不是 PDF / EPUB / MOBI")
             }
             throw t
         } finally {
@@ -102,6 +110,20 @@ object PageProviderFactory {
     private fun isPdf(source: UriChannel): Boolean {
         val head = readAt(source, 0L, 5) ?: return false
         return head.size == 5 && String(head, Charsets.US_ASCII) == "%PDF-"
+    }
+
+    /**
+     * 是不是 MOBI。
+     *
+     * PDB 头在偏移 60 处有 4 字节类型 + 4 字节创建者：MOBI 是 `BOOKMOBI`，
+     * 更早的纯 PalmDOC 是 `TEXtREAd`。只看这 8 个字节，不解析后续结构 ——
+     * 「是不是这个格式」和「这个格式内容对不对」是两件事，后者交给解析器报错。
+     */
+    private fun isMobi(source: UriChannel): Boolean {
+        val head = readAt(source, 60L, 8) ?: return false
+        if (head.size != 8) return false
+        val marker = String(head, Charsets.US_ASCII)
+        return marker == "BOOKMOBI" || marker == "TEXtREAd"
     }
 
     /** 从 [position] 读 [length] 个字节。读不满就返回实际读到的部分，失败返回 null。 */

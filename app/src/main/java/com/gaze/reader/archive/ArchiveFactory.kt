@@ -40,8 +40,9 @@ object ArchiveFactory {
         ArchiveFormat.SEVEN_Z -> SevenZArchiveReader(source)
         ArchiveFormat.TAR -> TarArchiveReader(source)
         ArchiveFormat.UNKNOWN -> throw IOException("无法识别的归档格式")
-        // PDF / EPUB 不走容器这条路径，各自有专门的 PageProvider
-        ArchiveFormat.PDF, ArchiveFormat.EPUB -> throw IOException("该格式不是归档容器")
+        // PDF / EPUB / MOBI 不走容器这条路径，各自有专门的 PageProvider
+        ArchiveFormat.PDF, ArchiveFormat.EPUB, ArchiveFormat.MOBI ->
+            throw IOException("该格式不是归档容器")
     }
 
     /** 按文件头魔数判断容器类型。认不出来返回 [ArchiveFormat.UNKNOWN]。 */
