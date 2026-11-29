@@ -880,21 +880,29 @@ private fun GridCard(
             }
         }
         Spacer(Modifier.height(7.dp))
-        // 两种网格都给两行。
+        // 两种网格都给两行，且用 minLines 把「一行就够」的名字也撑到两行高。
         //
         // 三列排版的卡片更窄，正因为窄，一行能放下的字更少 —— 再砍成一行的话
         // 「OVERLORD 不死者之王 第 01 卷」这种名字会直接变成「OVERLORD 不…」，
         // 用户在一屏里根本分不清哪本是哪本。两行占的那点高度比认不出来强。
+        //
+        // minLines 同时也解决了「同一行里卡片高矮不齐」：名字长短不一时，
+        // 短名字只占一行、长名字占两行，下面的进度条就各自错位开了。
+        // 撑满两行之后同一行的卡片底部对齐，短名字下方留白 —— 留白是呼吸感，错位是脏。
         Text(
             text = comic.title,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onBackground,
+            minLines = 2,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        if (!compact && !comic.author.isNullOrBlank()) {
+        if (!compact) {
+            // 同理：作者行以前是「有就画、没有就不画」，于是两列排版里
+            // 有作者和没作者的卡片又差出一行。这里改成永远占位，
+            // 没作者时渲染空串 —— 空串同样占一行高。
             Text(
-                text = comic.author,
+                text = comic.author.orEmpty(),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkFaint,
                 maxLines = 1,
