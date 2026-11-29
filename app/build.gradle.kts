@@ -19,7 +19,7 @@ android {
         targetSdk = 36
         // versionCode 不跟着 versionName 回退：手机上的 Android 只认 versionCode 单调递增，
         // 退回会让装过内部包的机器必须先卸载才能装。
-        versionCode = 25
+        versionCode = 26
         versionName = "1.7.6"
 
         // 不设 ndk.abiFilters：默认带上依赖里全部 ABI（arm64-v8a / armeabi-v7a / x86 / x86_64）。
