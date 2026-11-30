@@ -1483,20 +1483,14 @@ private data class ReleaseNote(val version: String, val items: List<String>)
  */
 private val CHANGELOG = listOf(
     ReleaseNote(
-        version = "1.7.8",
-        items = listOf(
-            "修复快速连按音量键时翻页跟不上、控制栏弹出后失灵的问题",
-            "默认排版改为三列网格，一屏能看到更多漫画（仅新安装生效）",
-        )
-    ),
-    ReleaseNote(
         version = "1.7.7",
         items = listOf(
-            "新增 MOBI 支持，小说与漫画型的 mobi 都能直接读",
-            "「关于」页新增「反馈问题」，可直接跳到项目的问题列表",
-            "「按子文件夹分类」改为默认开启，让文件夹视图一进来就是分层的",
-            "修复双页模式下音量减键翻不到下一页",
-            "修复快速连按音量键时漏翻页、以及控制栏弹出后音量键失灵"
+            "新增 MOBI 支持",
+            "新增反馈问题入口",
+            "按子文件夹分类调整为默认开启",
+            "修复双页模式下音量减键翻页无效",
+            "修复快速连按音量键时、控制栏弹出后音量键失灵",
+            "默认排版方式调整为网格 · 3 列"
         )
     ),
     ReleaseNote(
