@@ -68,7 +68,7 @@ class AppContainer(context: Context) {
 
     val folderRepository: FolderRepository by lazy { FolderRepository(database.folderDao()) }
 
-    val settingsRepository: SettingsRepository by lazy { SettingsRepository(appContext) }
+    val settingsRepository: SettingsRepository by lazy { SettingsRepository(appContext, installedBefore) }
 
     val coverStore: CoverStore by lazy { CoverStore(appContext) }
 

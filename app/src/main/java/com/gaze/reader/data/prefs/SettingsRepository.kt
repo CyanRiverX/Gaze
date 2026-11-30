@@ -125,7 +125,10 @@ data class GazeSettings(
     val lastAutoBackupTime: Long = 0L
 )
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepository(
+    private val context: Context,
+    private val installedBefore: Boolean = false
+) {
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -172,7 +175,11 @@ class SettingsRepository(private val context: Context) {
             defaultReadMode = ReadMode.of(p[Keys.READ_MODE]),
             defaultFitMode = FitMode.of(p[Keys.FIT_MODE]),
             renderMode = RenderMode.of(p[Keys.RENDER_MODE]),
-            libraryLayout = LibraryLayout.of(p[Keys.LIBRARY_LAYOUT]),
+            // 老用户从没动过排版时，读取路径就直接给两列 —— 不能只靠 migrateLayoutDefault，
+            // 那次写入是异步的，否则老用户升级后的第一帧会先按三列画一遍再跳回两列。
+            libraryLayout = LibraryLayout.of(
+                p[Keys.LIBRARY_LAYOUT] ?: if (installedBefore) LibraryLayout.GRID_2.key else null
+            ),
             libraryView = LibraryView.of(p[Keys.LIBRARY_VIEW]),
             sortOrder = SortOrder.of(p[Keys.SORT_ORDER]),
             groupBySubfolder = p[Keys.GROUP_BY_SUBFOLDER] ?: true,
