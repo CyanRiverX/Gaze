@@ -110,8 +110,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -263,11 +262,13 @@ fun ReaderScreen(
     //
     // 只改 state 的话，各 pager 只能靠 LaunchedEffect 做「瞬移同步」
     // （scrollToItem / scrollToPage）—— 纵向连续模式里整项被换掉、重新组合，
-    // 屏幕上就是一闪。点击翻页走的是 animate* 所以不闪。这里把「翻到第 N 页」
+    // 屏幕上就是一闪。点击翻页走的是 animate* 所以不闪。这里把「往哪边翻一步」
     // 当成一次请求发出去，由各 pager 自己用与点击翻页同一条动画路径执行，
     // 「单一数据源仍是 pager」这条也不变：动画过程中 pager 自己回写 currentPage。
-    val pageJump = remember { MutableSharedFlow<Int>(extraBufferCapacity = 1) }
-    val jumpScope = rememberCoroutineScope()
+    //
+    // 用不限容量的 Channel 而不是 SharedFlow：一条事件就是一次按键，
+    // 一次都不能丢（容量为 1 的 SharedFlow 在连按时会 tryEmit 失败）。
+    val pageJump = remember { Channel<Int>(Channel.UNLIMITED) }
 
     // 进入阅读页之前系统栏图标的明暗。阅读页会把它改成「跟阅读器背景走」，
     // 退出时必须原样还回去 —— MainActivity 那个 LaunchedEffect 只在
@@ -385,22 +386,17 @@ fun ReaderScreen(
     //
     // 用 rememberUpdatedState 读最新的 state 与 pageJump：处理者只在进出阅读页时
     // 装卸一次，若直接把 state 闭包进去，装上的那一份会一直是初始值，翻页永远停在原地。
+    //
+    // 这里只发**方向**（+1 / -1），不发绝对目标页。曾经发的是目标页，而目标页是用
+    // `state.pagerIndex` 算的 —— 那个值要等 pager 动画走完、snapshotFlow 回写之后
+    // 才会更新。快速连按音量键时第二下拿到的还是旧值，算出与上一发相同的目标，
+    // 消费端的「目标 == 当前就跳过」于是把整次按键吞掉（实测连按 5 下只翻 4 屏）。
+    // 改发方向后由 pager 自己累积，连按 N 下就确定推进 N 屏，与 state 的回写快慢无关。
     val liveState by rememberUpdatedState(state)
     val liveJump by rememberUpdatedState(pageJump)
     DisposableEffect(Unit) {
         val handler: (Int) -> Unit = { direction ->
-            val current = liveState
-            if (current.volumeKeyPaging) {
-                if (direction == VolumeKeyBridge.NEXT) {
-                    if (current.pagerIndex < current.pagerCount - 1) {
-                        jumpScope.launch { liveJump.emit(nextPageTarget(current)) }
-                    }
-                } else {
-                    if (current.pagerIndex > 0) {
-                        jumpScope.launch { liveJump.emit(previousPageTarget(current)) }
-                    }
-                }
-            }
+            if (liveState.volumeKeyPaging) liveJump.trySend(direction)
         }
         VolumeKeyBridge.install(handler)
         onDispose { VolumeKeyBridge.uninstall(handler) }
@@ -464,7 +460,7 @@ private fun ReaderContent(
     loader: PageLoader,
     onPageChanged: (Int) -> Unit,
     onToggleControls: () -> Unit,
-    pageJump: SharedFlow<Int>
+    pageJump: Channel<Int>
 ) {
     when (state.mode) {
         ReadMode.SINGLE -> SinglePagePager(
@@ -499,7 +495,7 @@ private fun SinglePagePager(
     loader: PageLoader,
     onPageChanged: (Int) -> Unit,
     onToggleControls: () -> Unit,
-    pageJump: SharedFlow<Int>
+    pageJump: Channel<Int>
 ) {
     val liveCount by rememberUpdatedState(state.pageCount)
     val pagerState = rememberPagerState(initialPage = state.pagerIndex.coerceAtLeast(0)) { liveCount }
@@ -511,12 +507,21 @@ private fun SinglePagePager(
             onPageChanged(page)
         }
     }
-    // 音量键（翻一页）：走动画，与点击翻页同一条路径
+    // 音量键（翻一页）：走动画，与点击翻页同一条路径。
+    //
+    // 收到的是方向而不是目标页。用 queued 自己累积，连按 N 下就确定推进 N 页：
+    // 若每次都从 pagerState.currentPage 现算，动画还没走完时它还是旧值，
+    // 同一个目标会被「目标 == 当前就跳过」吞掉（连按 5 下只翻 4 屏就是这么来的）。
+    // 只有在没有滚动进行中时（比如用户刚手滑过）才把 queued 重新对齐到实际位置。
     LaunchedEffect(pagerState, state.pageCount) {
-        pageJump.collect { target ->
-            val index = target.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
-            if (pagerState.currentPage != index) {
-                pagerState.animateScrollToPage(index, animationSpec = TapPageAnimation)
+        var queued = pagerState.currentPage
+        while (true) {
+            val direction = pageJump.receive()
+            val last = (state.pageCount - 1).coerceAtLeast(0)
+            if (!pagerState.isScrollInProgress) queued = pagerState.currentPage
+            queued = (queued + direction).coerceIn(0, last)
+            if (pagerState.currentPage != queued) {
+                pagerState.animateScrollToPage(queued, animationSpec = TapPageAnimation)
             }
         }
     }
@@ -587,7 +592,7 @@ private fun DualPagePager(
     loader: PageLoader,
     onPageChanged: (Int) -> Unit,
     onToggleControls: () -> Unit,
-    pageJump: SharedFlow<Int>
+    pageJump: Channel<Int>
 ) {
     val liveCount by rememberUpdatedState(state.pageCount)
     val pagerState = rememberPagerState(initialPage = state.pagerIndex.coerceAtLeast(0)) { liveCount }
@@ -599,15 +604,19 @@ private fun DualPagePager(
             if (!range.isEmpty()) onPageChanged(range.first)
         }
     }
-    // 音量键（翻一页）：先换算成「一组」，再走与点击翻页相同的动画
+    // 音量键（翻一组）：先按屏累积，再走与点击翻页相同的动画。
+    //
+    // 与单页同理：收到方向、自己累积，不依赖 state.pagerIndex 的回写速度。
+    // 越界用 pagerCount 判，因为翻页单位是屏。
     LaunchedEffect(pagerState, state.pageCount) {
-        pageJump.collect { target ->
-            val page = target.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
-            val index = (0 until state.pagerCount).firstOrNull { index ->
-                dualPageRange(index, state.pageCount).contains(page)
-            } ?: return@collect
-            if (pagerState.currentPage != index) {
-                pagerState.animateScrollToPage(index, animationSpec = TapPageAnimation)
+        var queued = pagerState.currentPage
+        while (true) {
+            val direction = pageJump.receive()
+            val last = (state.pagerCount - 1).coerceAtLeast(0)
+            if (!pagerState.isScrollInProgress) queued = pagerState.currentPage
+            queued = (queued + direction).coerceIn(0, last)
+            if (pagerState.currentPage != queued) {
+                pagerState.animateScrollToPage(queued, animationSpec = TapPageAnimation)
             }
         }
     }
@@ -699,7 +708,7 @@ private fun VerticalContinuous(
     loader: PageLoader,
     onPageChanged: (Int) -> Unit,
     onToggleControls: () -> Unit,
-    pageJump: SharedFlow<Int>
+    pageJump: Channel<Int>
 ) {
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = state.currentPage.coerceAtLeast(0)
@@ -714,13 +723,19 @@ private fun VerticalContinuous(
     // 音量键（翻一张）：走 animateScrollToItem，与点击翻页同一条路径。
     // 原来这里只靠下面的 scrollToItem 瞬移同步 —— 长图整项被换掉、重新组合，
     // 屏幕上就是一闪。瞬移留给进度条跳转与恢复进度那些「本来就不该有过渡」的场景。
+    //
+    // 与单页同理：收到方向、用 queued 自己累积，连按 N 下推进 N 项。
     LaunchedEffect(listState, state.pageCount) {
-        pageJump.collect { target ->
-            val index = target.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
-            if (listState.firstVisibleItemIndex != index ||
+        var queued = listState.firstVisibleItemIndex
+        while (true) {
+            val direction = pageJump.receive()
+            val last = (state.pageCount - 1).coerceAtLeast(0)
+            if (!listState.isScrollInProgress) queued = listState.firstVisibleItemIndex
+            queued = (queued + direction).coerceIn(0, last)
+            if (listState.firstVisibleItemIndex != queued ||
                 listState.firstVisibleItemScrollOffset != 0
             ) {
-                listState.animateScrollToItem(index)
+                listState.animateScrollToItem(queued)
             }
         }
     }

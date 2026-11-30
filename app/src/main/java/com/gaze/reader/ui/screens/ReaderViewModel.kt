@@ -557,30 +557,3 @@ fun dualPageRange(pagerIndex: Int, pageCount: Int): IntRange {
     return start..end
 }
 
-/**
- * 音量键「下一页」要交给 pager 的目标页。
- *
- * **翻页单位是屏，不是页。** 单页模式两者相同；双页模式一屏承载 1~2 张漫画页，
- * 如果还按 `currentPage + 1` 算，目标页通常仍落在当前这一屏里 ——
- * pager 收到后按「这个页属于哪一屏」去查，查到的是当前屏，于是原地不动。
- * （双页时 `currentPage` 恒被回写成组首，`currentPage + 1` 于是永远等于组内第二页，
- * 这也是「音量加偶尔能动、音量减完全不动」的由来。）
- *
- * 取**组尾**而不是组首，是因为页数为奇数时首屏与第二屏会重叠一页
- * （见 [dualPageRange]），组尾没有歧义。
- */
-fun nextPageTarget(state: ReaderUiState): Int {
-    val pageCount = state.pageCount
-    if (pageCount <= 0) return 0
-    if (state.mode != ReadMode.DUAL) return (state.currentPage + 1).coerceAtMost(pageCount - 1)
-    val next = (state.pagerIndex + 1).coerceAtMost(state.pagerCount - 1)
-    return dualPageRange(next, pageCount).last
-}
-
-/** 音量键「上一页」要交给 pager 的目标页，语义见 [nextPageTarget]。 */
-fun previousPageTarget(state: ReaderUiState): Int {
-    if (state.pageCount <= 0) return 0
-    if (state.mode != ReadMode.DUAL) return (state.currentPage - 1).coerceAtLeast(0)
-    val previous = (state.pagerIndex - 1).coerceAtLeast(0)
-    return dualPageRange(previous, state.pageCount).first
-}
