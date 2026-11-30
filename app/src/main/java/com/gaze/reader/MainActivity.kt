@@ -54,6 +54,14 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // 同一套路用在「默认排版」上：1.7.8 把默认从两列改成三列，老用户升级后
+        // 不该被改掉排布，所以只要他们从没动过这个设置就显式写回两列。
+        lifecycleScope.launch {
+            runCatching {
+                container.settingsRepository.migrateLayoutDefault(container.installedBefore)
+            }
+        }
+
         // 自动备份的检查点：只在**打开应用**时看一眼是否到点。
         //
         // 刻意不做后台常驻 / WorkManager —— 那需要额外的后台权限与电量预算，

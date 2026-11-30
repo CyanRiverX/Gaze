@@ -49,7 +49,13 @@ data class GazeSettings(
     val defaultReadMode: ReadMode = ReadMode.SINGLE,
     val defaultFitMode: FitMode = FitMode.SCREEN,
     val renderMode: RenderMode = RenderMode.OPTIMIZED,
-    val libraryLayout: LibraryLayout = LibraryLayout.GRID_2,
+    /**
+     * 书架默认排版。
+     *
+     * **1.7.8 起默认三列**（以前两列）。老用户不受影响 —— 他们升级后会由
+     * [SettingsRepository.migrateLayoutDefault] 显式写入 `GRID_2`，观感原样。
+     */
+    val libraryLayout: LibraryLayout = LibraryLayout.GRID_3,
     val libraryView: LibraryView = LibraryView.ALL,
     val sortOrder: SortOrder = SortOrder.ADDED_DESC,
     /**
@@ -237,6 +243,25 @@ class SettingsRepository(private val context: Context) {
         context.gazeDataStore.edit { prefs ->
             if (prefs[Keys.GROUP_BY_SUBFOLDER] == null) {
                 prefs[Keys.GROUP_BY_SUBFOLDER] = false
+            }
+        }
+    }
+
+    /**
+     * 让「默认排版」的三列默认值只对新装用户生效。
+     *
+     * 与 [migrateSubfolderDefault] 同一套路，也同一个判据：数据库文件在不在
+     * 区分「全新安装」与「老用户升级」。1.7.8 把默认排版从两列改成三列，
+     * 老用户升级后会突然从两列变三列 —— 书架观感是个很敏感的东西，不能这么改。
+     * 所以只要老用户从没动过排版，就显式写回 `GRID_2`。
+     *
+     * 用户可以自己选三列，那之后键就在了，这里不会再覆盖。
+     */
+    suspend fun migrateLayoutDefault(installedBefore: Boolean) {
+        if (!installedBefore) return
+        context.gazeDataStore.edit { prefs ->
+            if (prefs[Keys.LIBRARY_LAYOUT] == null) {
+                prefs[Keys.LIBRARY_LAYOUT] = LibraryLayout.GRID_2.key
             }
         }
     }

@@ -175,10 +175,17 @@ enum class LibraryLayout(val key: String, val label: String) {
     val isGrid: Boolean get() = this == GRID_2 || this == GRID_3
 
     companion object {
+        /**
+         * 认不出的值一律落到 [GRID_3]。
+         *
+         * 1.7.8 起默认排版从两列改成三列：手机上两列意味着每个封面几乎占满半屏，
+         * 一屏只能看到四本的边角；三列才能一眼扫过一整排。老用户的值存在 DataStore 里，
+         * 不会被这个兜底改到 —— 见 `SettingsRepository.migrateLayoutDefault`。
+         */
         fun of(key: String?): LibraryLayout = when (key) {
-            "GRID" -> GRID_2
+            "GRID" -> GRID_3
             "LIST" -> LIST_SMALL
-            else -> entries.firstOrNull { it.key == key } ?: GRID_2
+            else -> entries.firstOrNull { it.key == key } ?: GRID_3
         }
     }
 }

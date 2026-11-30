@@ -395,11 +395,12 @@ fun ReaderScreen(
     val liveState by rememberUpdatedState(state)
     val liveJump by rememberUpdatedState(pageJump)
     DisposableEffect(Unit) {
-        val handler: (Int) -> Unit = { direction ->
-            if (liveState.volumeKeyPaging) liveJump.trySend(direction)
-        }
-        VolumeKeyBridge.install(handler)
-        onDispose { VolumeKeyBridge.uninstall(handler) }
+        // accepts 会在每次按键时被**实时**调用，所以它必须读最新的 state ——
+        // 不能闭包装上的那一刻的值，否则用户在设置里关掉开关后仍会被吞键。
+        val accepts: () -> Boolean = { liveState.volumeKeyPaging }
+        val onPage: (Int) -> Unit = { direction -> liveJump.trySend(direction) }
+        VolumeKeyBridge.install(accepts, onPage)
+        onDispose { VolumeKeyBridge.uninstall(accepts) }
     }
 
     CompositionLocalProvider(LocalReaderColors provides colors) {
@@ -513,6 +514,12 @@ private fun SinglePagePager(
     // 若每次都从 pagerState.currentPage 现算，动画还没走完时它还是旧值，
     // 同一个目标会被「目标 == 当前就跳过」吞掉（连按 5 下只翻 4 屏就是这么来的）。
     // 只有在没有滚动进行中时（比如用户刚手滑过）才把 queued 重新对齐到实际位置。
+    //
+    // ★ 动画**不能在这里 await**。以前是 `animateScrollToPage(...)` 直接写在循环里，
+    // 于是每收一个事件都要等 220ms 动画跑完才收下一个 —— 连按 5 下就排队 1.1 秒，
+    // 用户松手后页面还在自己爬，手感就是「越按越滞、最后像卡住」。
+    // 现在每次另起一个协程去跑：animateScrollToPage 内部走 MutatorMutex，
+    // 后发的会自动打断先发的，所以连按 N 下只会平滑滑到第 N 页，一条都不丢也不排队。
     LaunchedEffect(pagerState, state.pageCount) {
         var queued = pagerState.currentPage
         while (true) {
@@ -521,7 +528,9 @@ private fun SinglePagePager(
             if (!pagerState.isScrollInProgress) queued = pagerState.currentPage
             queued = (queued + direction).coerceIn(0, last)
             if (pagerState.currentPage != queued) {
-                pagerState.animateScrollToPage(queued, animationSpec = TapPageAnimation)
+                launch {
+                    pagerState.animateScrollToPage(queued, animationSpec = TapPageAnimation)
+                }
             }
         }
     }
@@ -608,6 +617,7 @@ private fun DualPagePager(
     //
     // 与单页同理：收到方向、自己累积，不依赖 state.pagerIndex 的回写速度。
     // 越界用 pagerCount 判，因为翻页单位是屏。
+    // 动画同样另起协程（互斥器会打断上一次），否则连按会逐条排队。
     LaunchedEffect(pagerState, state.pageCount) {
         var queued = pagerState.currentPage
         while (true) {
@@ -616,7 +626,9 @@ private fun DualPagePager(
             if (!pagerState.isScrollInProgress) queued = pagerState.currentPage
             queued = (queued + direction).coerceIn(0, last)
             if (pagerState.currentPage != queued) {
-                pagerState.animateScrollToPage(queued, animationSpec = TapPageAnimation)
+                launch {
+                    pagerState.animateScrollToPage(queued, animationSpec = TapPageAnimation)
+                }
             }
         }
     }
@@ -724,7 +736,8 @@ private fun VerticalContinuous(
     // 原来这里只靠下面的 scrollToItem 瞬移同步 —— 长图整项被换掉、重新组合，
     // 屏幕上就是一闪。瞬移留给进度条跳转与恢复进度那些「本来就不该有过渡」的场景。
     //
-    // 与单页同理：收到方向、用 queued 自己累积，连按 N 下推进 N 项。
+    // 与单页同理：收到方向、用 queued 自己累积，连按 N 下推进 N 项；
+    // 动画另起协程，靠滚动互斥器打断上一次而不是排队。
     LaunchedEffect(listState, state.pageCount) {
         var queued = listState.firstVisibleItemIndex
         while (true) {
@@ -735,7 +748,7 @@ private fun VerticalContinuous(
             if (listState.firstVisibleItemIndex != queued ||
                 listState.firstVisibleItemScrollOffset != 0
             ) {
-                listState.animateScrollToItem(queued)
+                launch { listState.animateScrollToItem(queued) }
             }
         }
     }

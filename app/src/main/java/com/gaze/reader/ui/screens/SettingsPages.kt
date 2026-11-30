@@ -1483,6 +1483,13 @@ private data class ReleaseNote(val version: String, val items: List<String>)
  */
 private val CHANGELOG = listOf(
     ReleaseNote(
+        version = "1.7.8",
+        items = listOf(
+            "修复快速连按音量键时翻页跟不上、控制栏弹出后失灵的问题",
+            "默认排版改为三列网格，一屏能看到更多漫画（仅新安装生效）",
+        )
+    ),
+    ReleaseNote(
         version = "1.7.7",
         items = listOf(
             "新增 MOBI 支持，小说与漫画型的 mobi 都能直接读",
