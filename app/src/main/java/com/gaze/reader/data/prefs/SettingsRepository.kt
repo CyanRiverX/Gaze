@@ -241,15 +241,16 @@ class SettingsRepository(
      *
      * 判据是数据库文件在不在：`GazeDatabase.get()` 建库时才创建 `gaze.db`，
      * 所以在它被打开**之前**看一眼 `getDatabasePath("gaze.db").exists()` 就能区分
-     * 「全新安装」与「老用户升级」。老用户一律显式写 false，把升级带来的变化降为零。
+     * 「全新安装」与「老用户升级」。
      *
-     * 只在启动时调一次就够（写完键已存在，重复调用是安全的且不再改动）。
+     * **新装用户也要写**（写成 true 而不是直接 return）。这一步是把「默认值是什么」
+     * 钉成一个明确的键值：不写的话，键一直是 null，而第二启动时数据库已经建好了、
+     * `installedBefore` 会变成 true，读取路径就会把新装用户当成老用户读成 false。
      */
     suspend fun migrateSubfolderDefault(installedBefore: Boolean) {
-        if (!installedBefore) return
         context.gazeDataStore.edit { prefs ->
             if (prefs[Keys.GROUP_BY_SUBFOLDER] == null) {
-                prefs[Keys.GROUP_BY_SUBFOLDER] = false
+                prefs[Keys.GROUP_BY_SUBFOLDER] = !installedBefore
             }
         }
     }
@@ -260,15 +261,18 @@ class SettingsRepository(
      * 与 [migrateSubfolderDefault] 同一套路，也同一个判据：数据库文件在不在
      * 区分「全新安装」与「老用户升级」。1.7.8 把默认排版从两列改成三列，
      * 老用户升级后会突然从两列变三列 —— 书架观感是个很敏感的东西，不能这么改。
-     * 所以只要老用户从没动过排版，就显式写回 `GRID_2`。
+     * 所以只要老用户从没动过排版，就显式写回 `GRID_2`；新装用户同样显式写 `GRID_3`。
      *
-     * 用户可以自己选三列，那之后键就在了，这里不会再覆盖。
+     * **两个分支都要写值**，理由同 [migrateSubfolderDefault]：键一直空着的话，
+     * 第二次启动 `installedBefore` 就是 true 了，读取路径会把新装用户判成老用户。
+     *
+     * 用户可以自己选排版，那之后键就在了，这里不会再覆盖。
      */
     suspend fun migrateLayoutDefault(installedBefore: Boolean) {
-        if (!installedBefore) return
         context.gazeDataStore.edit { prefs ->
             if (prefs[Keys.LIBRARY_LAYOUT] == null) {
-                prefs[Keys.LIBRARY_LAYOUT] = LibraryLayout.GRID_2.key
+                prefs[Keys.LIBRARY_LAYOUT] =
+                    if (installedBefore) LibraryLayout.GRID_2.key else LibraryLayout.GRID_3.key
             }
         }
     }
