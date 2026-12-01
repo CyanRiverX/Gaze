@@ -95,7 +95,7 @@ CBZ / CBR / CBT / CB7、ZIP / RAR / TAR / 7Z、PDF、EPUB、MOBI 都可以直接
 | UI | Jetpack Compose + Material 3 |
 | 归档解析 | commons-compress 1.27.1 + xz 1.10（ZIP / TAR / 7Z）、junrar 7.5.5（RAR） |
 | PDF | Android `PdfRenderer` |
-| MOBI | 自研解析：PDB 记录表 + PalmDOC 解压 + recindex 图片映射 |
+| MOBI | PDB 记录表 + PalmDOC 解压 + recindex 图片映射 |
 | 图片 | Coil 2.7.0 + `BitmapRegionDecoder`（区域解码） |
 | 本地存储 | Room 2.7.1 |
 | 设置 | DataStore Preferences |
